@@ -1,40 +1,34 @@
-module tb_rsa_top;
-    reg clk;
-    reg reset;
-    reg [15:0] message;
-    reg [15:0] e;
-    reg [15:0] n;
-    wire [15:0] cipher;
+#include "Vrsa_basic.h" 
+#include "verilated.h"
 
-    rsa_top uut (
-        .clk(clk),
-        .reset(reset),
-        .message(message),
-        .e(e),
-        .n(n),
-        .cipher(cipher)
-    );
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
 
-    // Clock generation
-    initial begin
-        clk = 0;
-        forever #5 clk = ~clk;
-    end
+    Vrsa_basic *rsa = new Vrsa_basic;
 
-    // Test sequence
-    initial begin
-        reset = 1;
-        #10 reset = 0;
+    rsa->n = 0x2b7e1516;  // Example key
+    rsa->message = 0x6bc1bee2;  // Example plaintext
+    rsa->e = 2;
+    rsa->clk = 0;
 
-        // Test case: message = 7, e = 5, n = 21
-        message = 16'd7;
-        e = 16'd5;
-        n = 16'd21;
+    printf("n: %x, message: %x, e: %x\n", rsa->n, rsa->message, rsa->e);
 
-        #100;
-        $display("Ciphertext: %d", cipher);
+    int cycles = 0;
+    int max_cycles = 100000000000;
 
-        $stop;
-    end
-endmodule
+    while (!Verilated::gotFinish() && cycles < max_cycles) {
+        rsa->clk = !rsa->clk;
+        rsa->eval();     
 
+        if (rsa->done) { 
+            printf("Ciphertext: %x\n", rsa->cipher);
+        break;
+        }
+
+        cycles++;
+        
+    }
+
+    delete rsa;
+    return 0;
+}

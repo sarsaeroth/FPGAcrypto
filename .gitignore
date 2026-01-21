@@ -1,0 +1,23 @@
+# Verilator build output
+obj_dir/
+
+# Compiled binaries
+*.o
+*.a
+*.so
+*.exe
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Simulation outputs
+*.vcd
+*.fst
+*.lxt

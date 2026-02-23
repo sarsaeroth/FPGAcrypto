@@ -1,47 +1,57 @@
+import m5
+import sys
+import argparse
 from m5.objects import *
-from gem5.utils import get_cpu_class
-from gem5.runtime import SimpleOpts
-from gem5.configs.common.Caches import *
 
+# Parse command-line arguments
+parser = argparse.ArgumentParser(description='FPGA-like gem5 SE-mode configuration')
+parser.add_argument('binary', help='Path to the compiled Verilator binary')
+parser.add_argument('--cpu-clock', default='200MHz',
+                    help='CPU clock frequency (default: 200MHz, typical mid-range FPGA)')
+args = parser.parse_args()
+
+# System setup
 system = System()
+system.clk_domain = SrcClockDomain(clock=args.cpu_clock,
+                                    voltage_domain=VoltageDomain())
+system.mem_mode = 'timing'
+system.mem_ranges = [AddrRange('512MB')]
 
-system.clk_domain = SrcClockDomain()
-system.clk_domain.clock = '1GHz'
-system.clk_domain.voltage_domain = VoltageDomain()
-
+# CPU: TimingSimpleCPU models in-order execution
 system.cpu = TimingSimpleCPU()
 
+# Memory bus
 system.membus = SystemXBar()
 
-system.cpu.icache = L1ICache(size='16kB', assoc=4, latency='1ns')
-system.cpu.dcache = L1DCache(size='16kB', assoc=4, latency='1ns')
+# Connect CPU cache ports directly to memory bus
+system.cpu.icache_port = system.membus.cpu_side_ports
+system.cpu.dcache_port = system.membus.cpu_side_ports
 
-system.cpu.icache.connectCPU(system.cpu)
-system.cpu.dcache.connectCPU(system.cpu)
+# Memory controller: DDR3 attached to FPGA
+system.mem_ctrl = MemCtrl()
+system.mem_ctrl.dram = DDR3_1600_8x8()
+system.mem_ctrl.dram.range = system.mem_ranges[0]
+system.mem_ctrl.port = system.membus.mem_side_ports
 
-system.cpu.icache.mem_side = system.membus.slave
-system.cpu.dcache.mem_side = system.membus.slave
-
-system.l2cache = L2Cache(size='128kB', assoc=8, latency='5ns')
-system.l2cache.cpu_side = system.membus.master
-system.l2cache.mem_side = system.membus.slave
-
-system.mem_ctrl = DDR3_1600_8x8()
-system.mem_ctrl.range = AddrRange('512MB')
-system.mem_ctrl.port = system.membus.master
-
-process = Process()
-process.cmd = [sys.argv[1]] #Fix this
+# Workload setup
+system.workload = SEWorkload.init_compatible(args.binary)
+process = Process(cmd=[args.binary])
 system.cpu.workload = process
 system.cpu.createThreads()
+system.cpu.createInterruptController()
+system.cpu.interrupts[0].pio = system.membus.mem_side_ports
+system.cpu.interrupts[0].int_requestor = system.membus.cpu_side_ports
+system.cpu.interrupts[0].int_responder = system.membus.mem_side_ports
 
-system.system_port = system.membus.slave
+system.system_port = system.membus.cpu_side_ports
 
+# Instantiate and simulate
 root = Root(full_system=False, system=system)
 m5.instantiate()
 
-print("Beginning FPGA-like gem5 simulation!")
+print(f"Beginning gem5 simulation ({args.cpu_clock})...")
 exit_event = m5.simulate()
 
-print(f"Simulation ended at tick {m5.curTick()} because {exit_event.getCause()}")
-
+print(f"Simulated ticks: {m5.curTick()}")
+print(f"Simulated seconds: {m5.curTick() / 1e12:.9f}s")
+print(f"Exit cause: {exit_event.getCause()}")

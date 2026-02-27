@@ -1,85 +1,86 @@
 #include "Vaes.h"
 #include "verilated.h"
-#include <iostream>
-#include <iomanip> // For hex formatting
+#include <cstdio>
 #include <cstdint>
 
-void toggle_clock(Vaes *aes, int cycles) {
-    for (int i = 0; i < cycles; i++) {
-        aes->clk = !aes->clk;
-        aes->eval();
-    }
+static void tick(Vaes *tb) {
+    tb->clk = 0;
+    tb->eval();
+    tb->clk = 1;
+    tb->eval();
 }
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    Vaes *aes = new Vaes;
+    Vaes *tb = new Vaes;
 
-    // Initialize signals
-    aes->clk = 0;
-    aes->rst_n = 0;
-    aes->start = 0;
-    aes->eval();
+    // Same NIST FIPS-197 Appendix B test vector as basic
+    // Masking should be transparent to the result
+    const uint32_t key[4]       = {0x09cf4f3c, 0xabf71588, 0x28aed2a6, 0x2b7e1516};
+    const uint32_t plaintext[4] = {0xe0370734, 0x313198a2, 0x885a308d, 0x3243f6a8};
+    const uint32_t expected[4]  = {0x196a0b32, 0xdc118597, 0x02dc09fb, 0x3925841d};
 
-    // Apply reset
-    std::cout << "Applying reset..." << std::endl;
-    toggle_clock(aes, 2); // Ensure reset is evaluated over two cycles
-    aes->rst_n = 1;       // Deassert reset
-    toggle_clock(aes, 2); // Ensure reset deassertion propagates
+    // Test with multiple mask values
+    const uint32_t masks[][4] = {
+        {0x5A5A5A5A, 0x5A5A5A5A, 0x5A5A5A5A, 0x5A5A5A5A},  // uniform mask
+        {0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5},  // complement
+        {0x01020304, 0x05060708, 0x090A0B0C, 0x0D0E0F10},  // varied per-byte
+        {0x00000000, 0x00000000, 0x00000000, 0x00000000},  // zero mask (should still work)
+    };
+    const char *mask_names[] = {"0x5A...", "0xA5...", "varied", "zero"};
+    const int num_masks = 4;
 
-    // Define 128-bit key, plaintext, and mask
-    uint64_t key_high = 0xa7a25af34eb38425ULL;
-    uint64_t key_low = 0xaebf1098a02227cbULL;
-    uint64_t plaintext_high = 0x3141592653589793ULL;
-    uint64_t plaintext_low = 0x2384626433832795ULL;
-    uint64_t mask_high = 0xf7ac48936a3d1f1aULL;
-    uint64_t mask_low = 0xe70a491c51df5944ULL;
+    bool all_pass = true;
 
-    // Assign key to WData[4] array
-    aes->key[0] = static_cast<uint32_t>(key_low & 0xFFFFFFFF);
-    aes->key[1] = static_cast<uint32_t>(key_low >> 32);
-    aes->key[2] = static_cast<uint32_t>(key_high & 0xFFFFFFFF);
-    aes->key[3] = static_cast<uint32_t>(key_high >> 32);
+    for (int m = 0; m < num_masks; m++) {
+        // Reset
+        tb->rst_n = 0;
+        tb->start = 0;
+        tb->clk = 0;
+        for (int i = 0; i < 4; i++) {
+            tb->key[i] = key[i];
+            tb->plaintext[i] = plaintext[i];
+            tb->mask[i] = masks[m][i];
+        }
+        tick(tb);
+        tick(tb);
 
-    // Assign plaintext to WData[4] array
-    aes->plaintext[0] = static_cast<uint32_t>(plaintext_low & 0xFFFFFFFF);
-    aes->plaintext[1] = static_cast<uint32_t>(plaintext_low >> 32);
-    aes->plaintext[2] = static_cast<uint32_t>(plaintext_high & 0xFFFFFFFF);
-    aes->plaintext[3] = static_cast<uint32_t>(plaintext_high >> 32);
+        // Release reset
+        tb->rst_n = 1;
+        tick(tb);
 
-    // Assign mask to WData[4] array
-    aes->mask[0] = static_cast<uint32_t>(mask_low & 0xFFFFFFFF);
-    aes->mask[1] = static_cast<uint32_t>(mask_low >> 32);
-    aes->mask[2] = static_cast<uint32_t>(mask_high & 0xFFFFFFFF);
-    aes->mask[3] = static_cast<uint32_t>(mask_high >> 32);
+        // Start encryption
+        tb->start = 1;
+        tick(tb);
+        tb->start = 0;
 
-    // Start AES encryption
-    std::cout << "Starting AES encryption..." << std::endl;
-    aes->start = 1;
-    toggle_clock(aes, 1); // Pulse start high for one clock cycle
-    aes->start = 0;
-    toggle_clock(aes, 1);
+        // Wait for ready
+        int cycles = 0;
+        const int max_cycles = 100;
+        while (cycles < max_cycles) {
+            tick(tb);
+            cycles++;
+            if (tb->ready) break;
+        }
 
-    // Monitor AES operation
-    int max_cycles = 50;
-    bool ready = false;
-    for (int i = 0; i < max_cycles; i++) {
-        toggle_clock(aes, 1);
-        if (aes->ready) {
-            ready = true;
-            break;
+        // Verify
+        bool pass = true;
+        for (int i = 0; i < 4; i++) {
+            if (tb->ciphertext[i] != expected[i]) pass = false;
+        }
+
+        printf("AES Masked (mask=%s): %s (%d cycles)\n", mask_names[m], pass ? "PASS" : "FAIL", cycles);
+        if (!pass) {
+            printf("  CT: %08x%08x%08x%08x\n",
+                   tb->ciphertext[3], tb->ciphertext[2], tb->ciphertext[1], tb->ciphertext[0]);
+            printf("  EX: %08x%08x%08x%08x\n",
+                   expected[3], expected[2], expected[1], expected[0]);
+            all_pass = false;
         }
     }
-    // Print input and output values
-    std::cout << "Plaintext:  0x" << std::hex << plaintext_high << plaintext_low << std::endl;
-    std::cout << "Key:        0x" << std::hex << key_high << key_low << std::endl;
-    std::cout << "Ciphertext: 0x"
-              << std::hex
-              << ((uint64_t)aes->ciphertext[3] << 32 | aes->ciphertext[2])
-              << ((uint64_t)aes->ciphertext[1] << 32 | aes->ciphertext[0])
-              << std::endl;
 
-    // Cleanup
-    delete aes;
-    return 0;
+    printf("AES Masked overall: %s\n", all_pass ? "PASS" : "FAIL");
+
+    delete tb;
+    return all_pass ? 0 : 1;
 }

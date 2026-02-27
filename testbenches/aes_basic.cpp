@@ -1,82 +1,65 @@
 #include "Vaes.h"
 #include "verilated.h"
-#include <iostream>
-#include <iomanip> // For hex formatting
+#include <cstdio>
 #include <cstdint>
 
-void toggle_clock(Vaes *aes, int cycles) {
-    for (int i = 0; i < cycles; i++) {
-        aes->clk = !aes->clk;
-        aes->eval();
-    }
+static void tick(Vaes *tb) {
+    tb->clk = 0;
+    tb->eval();
+    tb->clk = 1;
+    tb->eval();
 }
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    Vaes *aes = new Vaes;
+    Vaes *tb = new Vaes;
 
-    // Initialize signals
-    aes->clk = 0;
-    aes->rst_n = 0;
-    aes->start = 0;
-    aes->eval();
+    // NIST FIPS-197 Appendix B test vector
+    // Key: 2b7e151628aed2a6abf7158809cf4f3c
+    // PT:  3243f6a8885a308d313198a2e0370734
+    // CT:  3925841d02dc09fbdc118597196a0b32
+    const uint32_t key[4]       = {0x09cf4f3c, 0xabf71588, 0x28aed2a6, 0x2b7e1516};
+    const uint32_t plaintext[4] = {0xe0370734, 0x313198a2, 0x885a308d, 0x3243f6a8};
+    const uint32_t expected[4]  = {0x196a0b32, 0xdc118597, 0x02dc09fb, 0x3925841d};
 
-    // Apply reset
-    std::cout << "Applying reset..." << std::endl;
-    toggle_clock(aes, 2); // Ensure reset is evaluated over two cycles
-    aes->rst_n = 1;       // Deassert reset
-    toggle_clock(aes, 2); // Ensure reset deassertion propagates
+    // Reset
+    tb->rst_n = 0;
+    tb->start = 0;
+    tb->clk = 0;
+    for (int i = 0; i < 4; i++) { tb->key[i] = key[i]; tb->plaintext[i] = plaintext[i]; }
+    tick(tb);
+    tick(tb);
 
-    // Define 128-bit key and plaintext
-    uint64_t key_high = 0xa7a25af34eb38425ULL;
-    uint64_t key_low = 0xaebf1098a02227cbULL;
-    uint64_t plaintext_high = 0x3141592653589793ULL;
-    uint64_t plaintext_low = 0x2384626433832795ULL;
+    // Release reset
+    tb->rst_n = 1;
+    tick(tb);
 
-    // Assign key to WData[4] array
-    aes->key[0] = static_cast<uint32_t>(key_low & 0xFFFFFFFF);
-    aes->key[1] = static_cast<uint32_t>(key_low >> 32);
-    aes->key[2] = static_cast<uint32_t>(key_high & 0xFFFFFFFF);
-    aes->key[3] = static_cast<uint32_t>(key_high >> 32);
+    // Start encryption
+    tb->start = 1;
+    tick(tb);
+    tb->start = 0;
 
-    // Assign plaintext to WData[4] array
-    aes->plaintext[0] = static_cast<uint32_t>(plaintext_low & 0xFFFFFFFF);
-    aes->plaintext[1] = static_cast<uint32_t>(plaintext_low >> 32);
-    aes->plaintext[2] = static_cast<uint32_t>(plaintext_high & 0xFFFFFFFF);
-    aes->plaintext[3] = static_cast<uint32_t>(plaintext_high >> 32);
-
-    // Start AES encryption
-    std::cout << "Starting AES encryption..." << std::endl;
-    aes->start = 1;
-    toggle_clock(aes, 1); // Pulse start high for one clock cycle
-    aes->start = 0;
-    toggle_clock(aes, 1);
-
-    // Monitor AES operation
-    int max_cycles = 50;
-    bool ready = false;
-    for (int i = 0; i < max_cycles; i++) {
-        toggle_clock(aes, 1);
-        if (aes->ready) {
-            ready = true;
-            break;
-        }
+    // Wait for ready
+    int cycles = 0;
+    const int max_cycles = 50;
+    while (cycles < max_cycles) {
+        tick(tb);
+        cycles++;
+        if (tb->ready) break;
     }
 
-    if (!ready) {
-        std::cerr << "Error: AES encryption did not complete within " << max_cycles << " cycles." << std::endl;
+    // Verify
+    bool pass = true;
+    for (int i = 0; i < 4; i++) {
+        if (tb->ciphertext[i] != expected[i]) pass = false;
     }
 
-    // Print input and output values
-    std::cout << "Plaintext:  0x" << std::hex << plaintext_high << plaintext_low << std::endl;
-    std::cout << "Key:        0x" << std::hex << key_high << key_low << std::endl;
-    std::cout << "Ciphertext: 0x"
-              << std::hex
-              << ((uint64_t)aes->ciphertext[3] << 32 | aes->ciphertext[2])
-              << ((uint64_t)aes->ciphertext[1] << 32 | aes->ciphertext[0])
-              << std::endl;
+    printf("AES Basic: %s (%d cycles)\n", pass ? "PASS" : "FAIL", cycles);
+    printf("  CT: %08x%08x%08x%08x\n",
+           tb->ciphertext[3], tb->ciphertext[2], tb->ciphertext[1], tb->ciphertext[0]);
+    printf("  EX: %08x%08x%08x%08x\n",
+           expected[3], expected[2], expected[1], expected[0]);
 
-    // Cleanup
-    delete aes;
-    return 0;
+    delete tb;
+    return pass ? 0 : 1;
 }

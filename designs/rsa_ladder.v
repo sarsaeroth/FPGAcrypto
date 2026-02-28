@@ -1,0 +1,92 @@
+// RSA with Montgomery ladder - SPA resistant
+// Always performs both multiply and square on every iteration
+// Exponent bit only controls which register pair is updated via constant-time swap
+// From a power trace, every cycle looks identical
+module rsa_ladder(
+    input clk,
+    input rst_n,
+    input start,
+    input [31:0] message,
+    input [31:0] e,
+    input [31:0] n,
+    output reg [31:0] cipher,
+    output reg done
+);
+
+    reg [63:0] R0, R1;
+    reg [63:0] modulus;
+    reg [31:0] exponent;
+    reg [4:0] bit_idx;
+
+    parameter IDLE = 0, COMPUTE = 1, DONE = 2;
+    reg [1:0] state;
+
+    // Find MSB of exponent for starting bit position
+    // For 32-bit exponent, we always start from bit 31 (process all bits)
+    wire exp_bit;
+    assign exp_bit = exponent[bit_idx];
+
+    // Constant-time conditional swap (bitwise MUX, not a branch)
+    wire [63:0] swap_R0, swap_R1;
+    assign swap_R0 = exp_bit ? R1 : R0;
+    assign swap_R1 = exp_bit ? R0 : R1;
+
+    // Always: multiply then square
+    wire [63:0] mult_result, sqr_result;
+    assign mult_result = (swap_R0 * swap_R1) % modulus;
+    assign sqr_result  = (swap_R0 * swap_R0) % modulus;
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            state <= IDLE;
+            R0 <= 64'd1;
+            R1 <= 64'd0;
+            exponent <= 32'd0;
+            modulus <= 64'd0;
+            bit_idx <= 5'd0;
+            done <= 1'b0;
+            cipher <= 32'd0;
+        end else begin
+            case (state)
+                IDLE: begin
+                    if (start) begin
+                        R0 <= 64'd1;
+                        R1 <= {32'b0, message} % {32'b0, n};
+                        exponent <= e;
+                        modulus <= {32'b0, n};
+                        bit_idx <= 5'd31;  // Start from MSB
+                        state <= COMPUTE;
+                        done <= 1'b0;
+                    end
+                end
+
+                COMPUTE: begin
+                    // Montgomery ladder: process from MSB to LSB
+                    // After swap: R0_new = sqr(swap_R0), R1_new = mult(swap_R0, swap_R1)
+                    // Then swap back based on bit
+                    if (exp_bit) begin
+                        R0 <= mult_result;
+                        R1 <= sqr_result;
+                    end else begin
+                        R0 <= sqr_result;
+                        R1 <= mult_result;
+                    end
+
+                    if (bit_idx == 5'd0) begin
+                        state <= DONE;
+                    end else begin
+                        bit_idx <= bit_idx - 1;
+                    end
+                end
+
+                DONE: begin
+                    cipher <= R0[31:0];
+                    done <= 1'b1;
+                    state <= IDLE;
+                end
+
+                default: state <= IDLE;
+            endcase
+        end
+    end
+endmodule

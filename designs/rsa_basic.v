@@ -1,23 +1,24 @@
-module rsa_top(
+module rsa_basic(
     input clk,
-    input reset,
-    input [31:0] message,    // message plaintext
-    input [31:0] e,          // exponent
-    input [31:0] n,          // modulus
-    output reg [31:0] cipher, 
+    input rst_n,
+    input start,
+    input [31:0] message,
+    input [31:0] e,
+    input [31:0] n,
+    output reg [31:0] cipher,
     output reg done
 );
 
-    reg [63:0] result;      
+    reg [63:0] result;
     reg [63:0] base;
-    reg [63:0] modulus;     
+    reg [63:0] modulus;
     reg [31:0] exponent;
 
     parameter IDLE = 0, COMPUTE = 1, DONE = 2;
     reg [1:0] state;
 
-    always @(posedge clk or posedge reset) begin
-        if (reset) begin
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             state <= IDLE;
             result <= 64'd1;
             base <= 0;
@@ -28,12 +29,14 @@ module rsa_top(
         end else begin
             case (state)
                 IDLE: begin
-                    result <= 64'd1;
-                    base <= ({32'b0, message} * 85738) % {32'b0, n};
-                    exponent <= e;
-                    modulus <= {32'b0, n};              
-                    state <= COMPUTE;
-                    done <= 0;
+                    if (start) begin
+                        result <= 64'd1;
+                        base <= {32'b0, message} % {32'b0, n};
+                        exponent <= e;
+                        modulus <= {32'b0, n};
+                        state <= COMPUTE;
+                        done <= 0;
+                    end
                 end
 
                 COMPUTE: begin
@@ -49,12 +52,9 @@ module rsa_top(
                 end
 
                 DONE: begin
-                    if (!done) begin
-                        cipher <= result[31:0];
-                        done <= 1;
-                    end else begin
-                        state <= IDLE;
-                    end
+                    cipher <= result[31:0];
+                    done <= 1;
+                    state <= IDLE;
                 end
 
                 default: state <= IDLE;

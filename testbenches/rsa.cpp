@@ -1,34 +1,55 @@
-#include "Vrsa_basic.h" 
+#include "Vrsa_basic.h"
 #include "verilated.h"
+#include <cstdio>
+#include <cstdint>
+
+static void tick(Vrsa_basic *tb) {
+    tb->clk = 0;
+    tb->eval();
+    tb->clk = 1;
+    tb->eval();
+}
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
+    Vrsa_basic *tb = new Vrsa_basic;
 
-    Vrsa_basic *rsa = new Vrsa_basic;
+    // RSA test: n=3233, e=17, message=65, expected cipher=2790
+    tb->n = 3233;
+    tb->e = 17;
+    tb->message = 65;
+    tb->clk = 0;
+    tb->rst_n = 0;
+    tb->start = 0;
 
-    rsa->n = 0x2b7e1516;  // Example key
-    rsa->message = 0x6bc1bee2;  // Example plaintext
-    rsa->e = 2;
-    rsa->clk = 0;
+    // Reset
+    tick(tb);
+    tick(tb);
 
-    printf("n: %x, message: %x, e: %x\n", rsa->n, rsa->message, rsa->e);
+    // Release reset
+    tb->rst_n = 1;
+    tick(tb);
 
+    // Start computation
+    tb->start = 1;
+    tick(tb);
+    tb->start = 0;
+
+    // Wait for done
     int cycles = 0;
-    int max_cycles = 100000000000;
-
-    while (!Verilated::gotFinish() && cycles < max_cycles) {
-        rsa->clk = !rsa->clk;
-        rsa->eval();     
-
-        if (rsa->done) { 
-            printf("Ciphertext: %x\n", rsa->cipher);
-        break;
-        }
-
+    const int max_cycles = 10000;
+    while (cycles < max_cycles) {
+        tick(tb);
         cycles++;
-        
+        if (tb->done) break;
     }
 
-    delete rsa;
-    return 0;
+    uint32_t expected = 2790;
+    bool pass = tb->done && (tb->cipher == expected);
+
+    printf("RSA: %s (%d cycles)\n", pass ? "PASS" : "FAIL", cycles);
+    printf("  cipher: %u (expected: %u)\n", tb->cipher, expected);
+
+    delete tb;
+    return pass ? 0 : 1;
 }

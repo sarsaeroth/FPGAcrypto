@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that designs/ntt_bf.v's Barrett reduction needs only ONE conditional subtraction.
 
-mod_mul uses K = 2W and M = floor(2^K / Q). For p = x*y with x, y in [0, Q), the
+ntt_bf's Barrett multiplier uses K = 2W and M = floor(2^K / Q). For p = x*y with x, y in [0, Q), the
 quotient estimate floor(p*M / 2^K) undershoots floor(p/Q) by at most
 floor(p_max * eps / (Q * 2^K)) + 1, where eps = 2^K - M*Q. If that is 1, then
 r = p - qhat*Q < 2Q and one subtraction gives the canonical result.

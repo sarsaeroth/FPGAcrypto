@@ -5,8 +5,9 @@
 // Barrett reduction. Tests:
 //   1. Corner values (0, 1, 2, Q-2, Q-1, Q/2) for a, b and zeta, both modes
 //   2. Random butterflies streamed back to back, one per cycle
-//   3. Bubbles: out_valid follows in_valid and outputs hold when idle
-//   4. Latency: exactly 1 cycle
+//   3. Random gaps in in_valid: out_valid and results follow exactly kLatency cycles later,
+//      and outputs hold while idle
+//   4. Latency: exactly kLatency (4) cycles, one butterfly accepted per cycle
 #include "Vntt_bf.h"
 #include "verilated.h"
 #include <cstdio>
@@ -20,7 +21,7 @@
 static const uint64_t Q = NTT_Q;
 // Must match the design names used by `make synth` (scripts/synth_report.py joins on it)
 static const char *kName = Q == 3329 ? "ntt_mlkem" : Q == 8380417 ? "ntt_mldsa" : "ntt_bf";
-static const int kLatency = 1;
+static const int kLatency = 4;  // must match the pipeline depth in designs/ntt_bf.v
 static const int kRandom = 500000;
 
 struct Bf { uint32_t mode, a, b, zeta; };
@@ -112,19 +113,45 @@ int main(int argc, char **argv) {
     printf("NTT q=%llu random streamed (%d): %s\n", (unsigned long long)Q, kRandom, f2 ? "FAIL" : "PASS");
     all_pass &= f2 == 0;
 
-    // 3. Bubbles: after one valid op, idle cycles keep out_valid low and outputs unchanged
-    drive(tb, rv[0]);
-    tick(tb);
-    const uint32_t ha = tb->a_out, hb = tb->b_out;
-    tb->in_valid = 0;
-    tb->a = tb->b = tb->zeta = 1;
-    bool f3 = false;
-    for (int i = 0; i < 4; i++) {
+    // 3. Random gaps: in_valid is low about 1 cycle in 3. Input cycle j's result (if
+    //    valid) must appear after the tick at j + kLatency - 1. Outputs must hold while
+    //    out_valid is low.
+    const int kGapCycles = 20000;
+    std::vector<int> vin(kGapCycles);
+    std::vector<Bf> bin(kGapCycles);
+    int f3 = 0;
+    uint32_t last_a = tb->a_out, last_b = tb->b_out;
+    for (int i = 0; i + 1 < kGapCycles + kLatency; i++) {
+        if (i < kGapCycles) {
+            vin[i] = (rng() % 3) != 0;
+            bin[i] = {static_cast<uint32_t>(rng() & 1), static_cast<uint32_t>(rng() % Q),
+                      static_cast<uint32_t>(rng() % Q), static_cast<uint32_t>(rng() % Q)};
+            drive(tb, bin[i]);
+            tb->in_valid = vin[i];
+        } else {
+            tb->in_valid = 0;
+        }
         tick(tb);
-        f3 |= tb->out_valid || tb->a_out != ha || tb->b_out != hb;
+        const int j = i + 1 - kLatency;
+        if (j < 0) continue;
+        bool ok;
+        if (vin[j]) {
+            uint32_t ea, eb;
+            ref(bin[j], ea, eb);
+            ok = tb->out_valid && tb->a_out == ea && tb->b_out == eb;
+            last_a = tb->a_out;
+            last_b = tb->b_out;
+        } else {
+            ok = !tb->out_valid && tb->a_out == last_a && tb->b_out == last_b;
+        }
+        if (!ok && f3++ < 5) {
+            printf("  gap test cycle %d (valid=%d): out_valid=%d (%u,%u)\n", j, vin[j], tb->out_valid,
+                   tb->a_out, tb->b_out);
+        }
     }
-    printf("NTT q=%llu idle/bubble behaviour: %s\n", (unsigned long long)Q, f3 ? "FAIL" : "PASS");
-    all_pass &= !f3;
+    printf("NTT q=%llu random gaps in in_valid (%d cycles): %s\n", (unsigned long long)Q, kGapCycles,
+           f3 ? "FAIL" : "PASS");
+    all_pass &= f3 == 0;
 
     printf("CYCLES %s %d\n", kName, kLatency);
     printf("NTT q=%llu overall: %s\n", (unsigned long long)Q, all_pass ? "PASS" : "FAIL");

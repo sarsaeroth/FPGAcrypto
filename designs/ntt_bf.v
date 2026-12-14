@@ -10,10 +10,17 @@
 // differs from the pq-crystals reference C, which keeps coefficients in signed
 // Montgomery form, so software using this unit has to convert at the boundary.
 //
-// One modular multiplier is shared by both modes. Its reduction is Barrett with
-// one conditional subtraction, done as a mux, so latency does not
-// depend on the data. Latency is 1 cycle (registered outputs), with throughput of
-// 1 butterfly per cycle.
+// One Barrett modular multiplier is shared by both modes. Its reduction ends in a
+// single conditional subtraction, done as a mux, so latency does not depend on the data.
+//
+// Pipeline (beads fpga-6n1.2): LATENCY = 4 cycles from in_valid to out_valid, and
+// it accepts one butterfly every cycle. Each multiply gets its own stage, because a
+// single-cycle version limited f_max to 18-24 MHz on ECP5.
+//   stage 1: p    = mul_in * zeta           (mul_in = b, or a - b in GS mode)
+//   stage 2: qhat = (p * M) >> K            (Barrett quotient estimate)
+//   stage 3: r    = p - qhat * Q            (in [0, 2Q))
+//   stage 4: prod = r mod Q; a', b' from a, a + b and prod  -> outputs
+// Outputs hold their last value while out_valid is low.
 module ntt_bf #(
     parameter integer Q = 3329,
     parameter integer W = 12
@@ -30,7 +37,12 @@ module ntt_bf #(
     output reg          out_valid
 );
 
-    localparam [W:0] QW = Q[W:0];
+    localparam integer K   = 2 * W;
+    localparam [63:0]  Q64 = {32'd0, Q[31:0]};
+    localparam [63:0]  M64 = (64'd1 << K) / Q64;
+    localparam [W:0]   M   = M64[W:0];     // fits in W+1 bits because Q > 2^(W-1)
+    localparam [K:0]   QK  = Q64[K:0];
+    localparam [W:0]   QW  = Q64[W:0];
 
     // (x + y) mod Q for x, y in [0, Q)
     function [W-1:0] mod_add(input [W-1:0] x, input [W-1:0] y);
@@ -52,75 +64,82 @@ module ntt_bf #(
         end
     endfunction
 
-    wire [W-1:0] diff = mod_sub(a, b);
-    wire [W-1:0] mul_in = mode ? diff : b;
-    wire [W-1:0] prod;
+    // ---- stage 1: operand select and product ----
+    wire [W-1:0] mul_in = mode ? mod_sub(a, b) : b;
 
-    mod_mul #(.Q(Q), .W(W)) u_mul (
-        .x(mul_in),
-        .y(zeta),
-        .z(prod)
-    );
+    reg          v1, mode1;
+    reg [W-1:0]  a1, sum1;
+    reg [K-1:0]  p1;
 
-    wire [W-1:0] a_next = mode ? mod_add(a, b) : mod_add(a, prod);
-    wire [W-1:0] b_next = mode ? prod          : mod_sub(a, prod);
+    // ---- stage 2: Barrett quotient estimate ----
+    // Only the bits above K are used (pm >> K is the quotient estimate)
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [K+W:0] pm = {{(W+1){1'b0}}, p1} * {{K{1'b0}}, M};
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    reg          v2, mode2;
+    reg [W-1:0]  a2, sum2;
+    reg [K-1:0]  p2;
+    reg [W:0]    qhat2;
+
+    // ---- stage 3: remainder in [0, 2Q) ----
+    // For ML-KEM and ML-DSA the estimate undershoots by at most 1, so r < 2Q fits in
+    // W+1 bits (scripts/check_barrett_bound.py). The upper bits of the difference are zero.
+    wire [K:0]   qq   = {{(K-W){1'b0}}, qhat2} * QK;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [K:0]   diff = {1'b0, p2} - qq;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    reg          v3, mode3;
+    reg [W-1:0]  a3, sum3;
+    reg [W:0]    r3;
+
+    // ---- stage 4: final reduction and butterfly outputs ----
+    wire [W:0]   r_red = (r3 >= QW) ? r3 - QW : r3;
+    wire [W-1:0] prod  = r_red[W-1:0];
+    // r_red < Q < 2^W, so its top bit is always zero
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire         unused_r_red_hi = r_red[W];
+    /* verilator lint_on UNUSEDSIGNAL */
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            a_out     <= {W{1'b0}};
-            b_out     <= {W{1'b0}};
-            out_valid <= 1'b0;
+            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; out_valid <= 1'b0;
+            mode1 <= 1'b0; mode2 <= 1'b0; mode3 <= 1'b0;
+            a1 <= {W{1'b0}}; a2 <= {W{1'b0}}; a3 <= {W{1'b0}};
+            sum1 <= {W{1'b0}}; sum2 <= {W{1'b0}}; sum3 <= {W{1'b0}};
+            p1 <= {K{1'b0}}; p2 <= {K{1'b0}};
+            qhat2 <= {(W+1){1'b0}};
+            r3 <= {(W+1){1'b0}};
+            a_out <= {W{1'b0}};
+            b_out <= {W{1'b0}};
         end else begin
-            out_valid <= in_valid;
-            if (in_valid) begin
-                a_out <= a_next;
-                b_out <= b_next;
+            // stage 1
+            v1    <= in_valid;
+            mode1 <= mode;
+            a1    <= a;
+            sum1  <= mod_add(a, b);
+            p1    <= {{W{1'b0}}, mul_in} * {{W{1'b0}}, zeta};
+            // stage 2
+            v2    <= v1;
+            mode2 <= mode1;
+            a2    <= a1;
+            sum2  <= sum1;
+            p2    <= p1;
+            qhat2 <= pm[K+W:K];
+            // stage 3
+            v3    <= v2;
+            mode3 <= mode2;
+            a3    <= a2;
+            sum3  <= sum2;
+            r3    <= diff[W:0];
+            // stage 4
+            out_valid <= v3;
+            if (v3) begin
+                a_out <= mode3 ? sum3 : mod_add(a3, prod);
+                b_out <= mode3 ? prod : mod_sub(a3, prod);
             end
         end
     end
-
-endmodule
-
-// z = (x * y) mod Q for x, y in [0, Q), using Barrett reduction.
-// K = 2W and M = floor(2^K / Q). For ML-KEM (3329, W=12) and ML-DSA (8380417,
-// W=23), the quotient estimate floor(p*M / 2^K) undershoots by at most 1, so
-// r = p - qhat*Q is in [0, 2Q) and ONE conditional subtraction is enough.
-// Run scripts/check_barrett_bound.py Q W before using any other modulus; a
-// general Q can need two subtractions.
-module mod_mul #(
-    parameter integer Q = 3329,
-    parameter integer W = 12
-) (
-    input  wire [W-1:0] x,
-    input  wire [W-1:0] y,
-    output wire [W-1:0] z
-);
-    localparam integer K = 2 * W;
-    localparam [63:0]  Q64 = {32'd0, Q[31:0]};
-    localparam [63:0]  M64 = (64'd1 << K) / Q64;
-    localparam [W:0]   M   = M64[W:0];     // fits in W+1 bits because Q > 2^(W-1)
-    localparam [K:0]   QK  = Q64[K:0];
-    localparam [W:0]   QW  = Q64[W:0];
-
-    wire [K-1:0]   p    = {{W{1'b0}}, x} * {{W{1'b0}}, y};
-    // Only the bits above K are used (pm >> K is the quotient estimate)
-    /* verilator lint_off UNUSEDSIGNAL */
-    wire [K+W:0]   pm   = {{(W+1){1'b0}}, p} * {{K{1'b0}}, M};
-    /* verilator lint_on UNUSEDSIGNAL */
-    wire [W:0]     qhat = pm[K+W:K];
-    wire [K:0]     qq   = {{(K-W){1'b0}}, qhat} * QK;
-    // r = p - qhat*Q is in [0, 2Q), which needs only W+1 bits; the upper bits are zero
-    /* verilator lint_off UNUSEDSIGNAL */
-    wire [K:0]     diff = {1'b0, p} - qq;
-    /* verilator lint_on UNUSEDSIGNAL */
-    wire [W:0]     r0   = diff[W:0];
-    wire [W:0]     r1   = (r0 >= QW) ? r0 - QW : r0;
-
-    assign z = r1[W-1:0];
-
-    // r1 < Q < 2^W, so its top bit is always zero
-    /* verilator lint_off UNUSEDSIGNAL */
-    wire unused_r1_hi = r1[W];
-    /* verilator lint_on UNUSEDSIGNAL */
 
 endmodule

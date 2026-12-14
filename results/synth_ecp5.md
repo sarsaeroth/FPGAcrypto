@@ -9,7 +9,7 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | aes_hiding | 106.3 | 4028 | 647 | 0 | 0 | 11 | 103.5 |
 | aes_mask | 100.2 | 7612 | 904 | 0 | 0 | 21 | 209.6 |
 | keccak | 119.4 | 8458 | 1607 | 0 | 0 | 24 | 201.0 |
-| ntt_mldsa | 18.0 | 828 | 118 | 13 | 0 | 1 | 55.5 |
-| ntt_mlkem | 24.4 | 354 | 63 | 4 | 0 | 1 | 40.9 |
+| ntt_mldsa | 55.3 | 888 | 380 | 13 | 0 | 4 | 72.3 |
+| ntt_mlkem | 69.1 | 368 | 204 | 4 | 0 | 4 | 57.9 |
 
 The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "see note" means the testbench does not report a fixed latency yet (beads fpga-l8n). For rsa_basic and rsa_blind the latency depends on the data by design.

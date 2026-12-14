@@ -14,8 +14,8 @@ timing. CPRE 5810 (Iowa State) term project.
 - Other `designs/*.v`: one self-contained file per design.
 - `designs/keccak.v`: Keccak-f[1600] permutation core (24 cycles, constant latency), the first
   post-quantum kernel. PQC work is tracked under beads epic `fpga-6n1`.
-- `designs/ntt_bf.v`: NTT butterfly (forward and inverse modes, canonical [0,Q) coefficients, 1-cycle
-  latency), built twice via `-GQ/-GW`: `ntt_mlkem` (q=3329) and `ntt_mldsa` (q=8380417). Its Barrett
+- `designs/ntt_bf.v`: NTT butterfly (forward and inverse modes, canonical [0,Q) coefficients, 4-stage
+  pipeline: 4-cycle latency, one butterfly per cycle; `kLatency` in the testbench must match), built twice via `-GQ/-GW`: `ntt_mlkem` (q=3329) and `ntt_mldsa` (q=8380417). Its Barrett
   reduction uses ONE conditional subtraction, which is proven sufficient only for these moduli. Run
   `scripts/check_barrett_bound.py Q W` before adding another modulus.
 - gem5 ISA plan (decision `fpga-6ph`): custom instructions on RISC-V first, then x86.

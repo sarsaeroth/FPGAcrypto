@@ -79,6 +79,9 @@ make clean
   workload, with accelerators modelled as custom instructions using those RTL cycle counts.
   `make sim` still runs Verilator binaries under gem5. That measures simulator overhead, not
   the design, so never report it as hardware or side-channel timing.
+- `aes_mask` takes `mask[7:0]` = S-box input mask m and `mask[15:8]` = output mask m', and
+  rebuilds the masked S-box table (256 cycles) on every `start`. Its testbench checks that the
+  S-box address bus (`sbox_addr`) never carries the unmasked byte; keep that probe working.
 - Masks (`aes_mask`), fake keys (`aes_hiding`) and `rand_r` (`rsa_blind`) come from the
   testbench and are fixed constants. The designs have no RNG.
 

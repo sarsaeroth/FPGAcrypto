@@ -9,21 +9,21 @@ module aes_mask_reg (
     input  wire start,
     input  wire [127:0] key,
     input  wire [127:0] plaintext,
-    input  wire [127:0] mask,
+    input  wire [15:0] mask,
     output wire [127:0] ciphertext,
     output wire ready
 );
     reg start_q;
     reg [127:0] key_q;
     reg [127:0] plaintext_q;
-    reg [127:0] mask_q;
+    reg [15:0] mask_q;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             start_q <= 1'b0;
             key_q <= 128'b0;
             plaintext_q <= 128'b0;
-            mask_q <= 128'b0;
+            mask_q <= 16'b0;
         end else begin
             start_q <= start;
             key_q <= key;

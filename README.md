@@ -5,7 +5,7 @@ FPGAcrypto is a collection of scripts for testing secure computation of cryptogr
 This subdirectory features a collection of Verilog scripts corresponding to various cryptographic design implementations, as well as a basic example script at `example.v`. These scripts are converted to C++ by Verilator.
 
 - `aes_basic.v` - Standard AES-128, serial architecture, one round per cycle
-- `aes_mask.v` - AES-128 with first-order Boolean masking (16 independent byte masks, register-barriered S-box) for DPA/CPA resistance
+- `aes_mask.v` - AES-128 with first-order Boolean masking by masked S-box table recomputation: 16-bit `mask` input (m, m'), 256-cycle table build plus 20 cycles of rounds (276 cycles total); registers are zeroed between masked values to avoid Hamming-distance leakage; the table uses 16 block RAMs. The key schedule is not masked
 - `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel) for CPA resistance
 - `aes_fault.v` - AES-128 with parity-based concurrent error detection for DFA resistance
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)

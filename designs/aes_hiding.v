@@ -57,14 +57,19 @@ module aes (
         .new_state(real_add_round_key_out)
     );
 
-    reg [127:0] fake_state;
+    // The fake datapath never reaches an output, so synthesis would delete it as dead
+    // logic and the hiding countermeasure would not exist on the FPGA (beads fpga-r9q).
+    // `keep` on its registers preserves them and their whole fan-in cone: the fake
+    // key schedule, S-boxes and MixColumns. Check after synthesis: aes_hiding needs
+    // about twice aes_basic's flip-flops (scripts/synth_report.py enforces this).
+    (* keep *) reg [127:0] fake_state;
 
     wire [127:0] fake_sub_bytes_out;
     wire [127:0] fake_shift_rows_out;
     wire [127:0] fake_mix_columns_out;
     wire [127:0] fake_mc_or_bypass;
     wire [127:0] fake_add_round_key_out;
-    reg [127:0] fake_round_key;
+    (* keep *) reg [127:0] fake_round_key;
 
     // On-the-fly key schedule (beads fpga-q3l): `fake_key` is read only on start; each
     // cycle derives the next round key from the current one in `fake_round_key`.

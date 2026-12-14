@@ -82,6 +82,9 @@ make clean
 - `aes_mask` takes `mask[7:0]` = S-box input mask m and `mask[15:8]` = output mask m', and
   rebuilds the masked S-box table (256 cycles) on every `start`. Its testbench checks that the
   S-box address bus (`sbox_addr`) never carries the unmasked byte; keep that probe working.
+- A countermeasure whose logic never reaches an output (aes_hiding's fake datapath, aes_fault's
+  second lane) is dead code to Yosys. Mark it `(* keep *)`/`keep_hierarchy`, and add its minimum
+  FF count to `COUNTERMEASURE_FF` in `scripts/synth_report.py`, which fails `make synth_report` if it was removed.
 - Masks (`aes_mask`), fake keys (`aes_hiding`) and `rand_r` (`rsa_blind`) come from the
   testbench and are fixed constants. The designs have no RNG.
 

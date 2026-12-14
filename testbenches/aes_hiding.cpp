@@ -1,5 +1,6 @@
 #include "Vaes.h"
 #include "verilated.h"
+#include "aes_tb_common.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -80,6 +81,11 @@ int main(int argc, char **argv) {
             all_pass = false;
         }
     }
+
+    // Random vectors vs OpenSSL with a different fake key per run
+    all_pass &= aes_check_vectors(tb, "AES Hiding random", [](Vaes *t, int v) {
+        for (int i = 0; i < 4; i++) t->fake_key[i] = 0x85ebca6bu * (uint32_t)(4 * v + i + 7);
+    }, 50, nullptr) == 0;
 
     printf("AES Hiding overall: %s\n", all_pass ? "PASS" : "FAIL");
 

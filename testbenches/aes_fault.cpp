@@ -1,5 +1,6 @@
 #include "Vaes.h"
 #include "verilated.h"
+#include "aes_tb_common.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -143,6 +144,16 @@ int main(int argc, char **argv) {
                pass ? "PASS" : "FAIL", cycles, tb->error);
         if (!pass) all_pass = false;
     }
+
+    // Random vectors vs OpenSSL, fault injection off: must match and never flag an error
+    bool any_error = false;
+    all_pass &= aes_check_vectors(tb, "AES Fault random (no fault)", [&any_error](Vaes *t, int v) {
+        if (v > 0) any_error |= t->error;
+        t->fault_round = 0;
+        for (int i = 0; i < 4; i++) t->fault_inject[i] = 0;
+    }, 50, nullptr) == 0;
+    any_error |= tb->error;
+    if (any_error) { printf("  unexpected error flag on a fault-free run\n"); all_pass = false; }
 
     printf("AES Fault overall: %s\n", all_pass ? "PASS" : "FAIL");
 

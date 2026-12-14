@@ -17,14 +17,6 @@ module aes (
     reg [3:0] round;
     reg processing;
 
-    wire [127:0] round_keys [0:10];
-    wire [1407:0] round_keys_flat;
-    genvar round_keys_i;
-    generate
-        for (round_keys_i = 0; round_keys_i <= 10; round_keys_i = round_keys_i + 1) begin : g_unpack_round_keys
-            assign round_keys[round_keys_i] = round_keys_flat[128*round_keys_i +: 128];
-        end
-    endgenerate
 
     // Combinational chain wires
     wire [127:0] sub_bytes_out;
@@ -68,9 +60,15 @@ module aes (
     wire parity_error;
     assign parity_error = (actual_parity != parity) && processing;
 
-    key_expansion u_key_expansion(
-        .key(key),
-        .round_keys(round_keys_flat)
+    // On-the-fly key schedule (beads fpga-q3l): `key` is read only on start; each
+    // cycle derives the next round key from the current one in `round_key`.
+    wire [127:0] key_step_in    = processing ? round_key : key;
+    wire [3:0]   key_step_round = processing ? round + 4'd1 : 4'd1;
+    wire [127:0] next_round_key;
+    aes_key_step u_key_step (
+        .rk_in(key_step_in),
+        .round(key_step_round),
+        .rk_out(next_round_key)
     );
 
     sub_bytes u_sub_bytes(
@@ -148,25 +146,25 @@ module aes (
             round_key <= 128'b0;
             error <= 1'b0;
         end else if (start && !processing) begin
-            state <= plaintext ^ round_keys[0];
+            state <= plaintext ^ key;
             // Compute initial parity
-            parity[15] <= ^(plaintext[127:120] ^ round_keys[0][127:120]);
-            parity[14] <= ^(plaintext[119:112] ^ round_keys[0][119:112]);
-            parity[13] <= ^(plaintext[111:104] ^ round_keys[0][111:104]);
-            parity[12] <= ^(plaintext[103:96]  ^ round_keys[0][103:96]);
-            parity[11] <= ^(plaintext[95:88]   ^ round_keys[0][95:88]);
-            parity[10] <= ^(plaintext[87:80]   ^ round_keys[0][87:80]);
-            parity[9]  <= ^(plaintext[79:72]   ^ round_keys[0][79:72]);
-            parity[8]  <= ^(plaintext[71:64]   ^ round_keys[0][71:64]);
-            parity[7]  <= ^(plaintext[63:56]   ^ round_keys[0][63:56]);
-            parity[6]  <= ^(plaintext[55:48]   ^ round_keys[0][55:48]);
-            parity[5]  <= ^(plaintext[47:40]   ^ round_keys[0][47:40]);
-            parity[4]  <= ^(plaintext[39:32]   ^ round_keys[0][39:32]);
-            parity[3]  <= ^(plaintext[31:24]   ^ round_keys[0][31:24]);
-            parity[2]  <= ^(plaintext[23:16]   ^ round_keys[0][23:16]);
-            parity[1]  <= ^(plaintext[15:8]    ^ round_keys[0][15:8]);
-            parity[0]  <= ^(plaintext[7:0]     ^ round_keys[0][7:0]);
-            round_key <= round_keys[1];
+            parity[15] <= ^(plaintext[127:120] ^ key[127:120]);
+            parity[14] <= ^(plaintext[119:112] ^ key[119:112]);
+            parity[13] <= ^(plaintext[111:104] ^ key[111:104]);
+            parity[12] <= ^(plaintext[103:96]  ^ key[103:96]);
+            parity[11] <= ^(plaintext[95:88]   ^ key[95:88]);
+            parity[10] <= ^(plaintext[87:80]   ^ key[87:80]);
+            parity[9]  <= ^(plaintext[79:72]   ^ key[79:72]);
+            parity[8]  <= ^(plaintext[71:64]   ^ key[71:64]);
+            parity[7]  <= ^(plaintext[63:56]   ^ key[63:56]);
+            parity[6]  <= ^(plaintext[55:48]   ^ key[55:48]);
+            parity[5]  <= ^(plaintext[47:40]   ^ key[47:40]);
+            parity[4]  <= ^(plaintext[39:32]   ^ key[39:32]);
+            parity[3]  <= ^(plaintext[31:24]   ^ key[31:24]);
+            parity[2]  <= ^(plaintext[23:16]   ^ key[23:16]);
+            parity[1]  <= ^(plaintext[15:8]    ^ key[15:8]);
+            parity[0]  <= ^(plaintext[7:0]     ^ key[7:0]);
+            round_key <= next_round_key;
             round <= 4'd1;
             processing <= 1'b1;
             ready <= 1'b0;
@@ -182,7 +180,7 @@ module aes (
                 state <= add_round_key_out;
                 parity <= add_round_key_parity;
                 if (round < 4'd10) begin
-                    round_key <= round_keys[round + 1];
+                    round_key <= next_round_key;
                 end
                 round <= round + 1;
             end else begin

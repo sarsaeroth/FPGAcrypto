@@ -47,36 +47,46 @@ module aes_sbox (
     end
 endmodule
 
-// All 11 round keys, combinationally from the cipher key. Round key g is round_keys[128*g +: 128].
-module key_expansion (
-    input  wire [127:0]  key,
-    output wire [1407:0] round_keys
+// One step of the AES-128 key schedule: round key `round` from round key `round - 1`.
+// The AES cores call this once per cycle, so only one round key exists at a time (4 S-boxes
+// instead of 40) and the cipher key input is read only when an encryption starts.
+module aes_key_step (
+    input  wire [127:0] rk_in,     // round key (round - 1); the cipher key for round 1
+    input  wire [3:0]   round,     // 1..10: index of the round key produced
+    output wire [127:0] rk_out
 );
-    // Rcon byte for rounds 1..10, round 1 in the low byte
-    localparam [79:0] RCON = {8'h36, 8'h1b, 8'h80, 8'h40, 8'h20, 8'h10, 8'h08, 8'h04, 8'h02, 8'h01};
+    reg [7:0] rcon;
+    always @(*) begin
+        case (round)
+            4'd1:  rcon = 8'h01;
+            4'd2:  rcon = 8'h02;
+            4'd3:  rcon = 8'h04;
+            4'd4:  rcon = 8'h08;
+            4'd5:  rcon = 8'h10;
+            4'd6:  rcon = 8'h20;
+            4'd7:  rcon = 8'h40;
+            4'd8:  rcon = 8'h80;
+            4'd9:  rcon = 8'h1b;
+            4'd10: rcon = 8'h36;
+            default: rcon = 8'h00;
+        endcase
+    end
 
-    wire [127:0] rk [0:10];
-    assign rk[0] = key;
-
-    genvar i, b;
+    wire [31:0] w3 = rk_in[31:0];
+    wire [31:0] sub;
+    genvar b;
     generate
-        for (i = 1; i <= 10; i = i + 1) begin : g_round
-            wire [31:0] w3 = rk[i-1][31:0];
-            wire [31:0] sub;
-            for (b = 0; b < 4; b = b + 1) begin : g_sub
-                aes_sbox u_sbox (.in(w3[8*b +: 8]), .out(sub[8*b +: 8]));
-            end
-            // SubWord then RotWord, then Rcon into the top byte
-            wire [31:0] t = {sub[23:0], sub[31:24]} ^ {RCON[8*(i-1) +: 8], 24'h0};
-            assign rk[i][127:96] = rk[i-1][127:96] ^ t;
-            assign rk[i][95:64]  = rk[i-1][95:64]  ^ rk[i][127:96];
-            assign rk[i][63:32]  = rk[i-1][63:32]  ^ rk[i][95:64];
-            assign rk[i][31:0]   = rk[i-1][31:0]   ^ rk[i][63:32];
-        end
-        for (i = 0; i <= 10; i = i + 1) begin : g_out
-            assign round_keys[128*i +: 128] = rk[i];
+        for (b = 0; b < 4; b = b + 1) begin : g_sub
+            aes_sbox u_sbox (.in(w3[8*b +: 8]), .out(sub[8*b +: 8]));
         end
     endgenerate
+
+    // SubWord then RotWord, then Rcon into the top byte
+    wire [31:0] t = {sub[23:0], sub[31:24]} ^ {rcon, 24'h0};
+    assign rk_out[127:96] = rk_in[127:96] ^ t;
+    assign rk_out[95:64]  = rk_in[95:64]  ^ rk_out[127:96];
+    assign rk_out[63:32]  = rk_in[63:32]  ^ rk_out[95:64];
+    assign rk_out[31:0]   = rk_in[31:0]   ^ rk_out[63:32];
 endmodule
 
 module sub_bytes (

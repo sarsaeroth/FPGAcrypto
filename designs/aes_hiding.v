@@ -16,14 +16,6 @@ module aes (
     reg [3:0] real_round;
     reg processing;
 
-    wire [127:0] real_round_keys [0:10];
-    wire [1407:0] real_round_keys_flat;
-    genvar real_round_keys_i;
-    generate
-        for (real_round_keys_i = 0; real_round_keys_i <= 10; real_round_keys_i = real_round_keys_i + 1) begin : g_unpack_real_round_keys
-            assign real_round_keys[real_round_keys_i] = real_round_keys_flat[128*real_round_keys_i +: 128];
-        end
-    endgenerate
     wire [127:0] real_sub_bytes_out;
     wire [127:0] real_shift_rows_out;
     wire [127:0] real_mix_columns_out;
@@ -31,9 +23,15 @@ module aes (
     wire [127:0] real_add_round_key_out;
     reg [127:0] real_round_key;
 
-    key_expansion u_real_key_expansion(
-        .key(key),
-        .round_keys(real_round_keys_flat)
+    // On-the-fly key schedule (beads fpga-q3l): `key` is read only on start; each
+    // cycle derives the next round key from the current one in `real_round_key`.
+    wire [127:0] real_key_step_in    = processing ? real_round_key : key;
+    wire [3:0]   real_key_step_round = processing ? real_round + 4'd1 : 4'd1;
+    wire [127:0] real_next_round_key;
+    aes_key_step u_real_key_step (
+        .rk_in(real_key_step_in),
+        .round(real_key_step_round),
+        .rk_out(real_next_round_key)
     );
 
     sub_bytes u_real_sub_bytes(
@@ -61,14 +59,6 @@ module aes (
 
     reg [127:0] fake_state;
 
-    wire [127:0] fake_round_keys [0:10];
-    wire [1407:0] fake_round_keys_flat;
-    genvar fake_round_keys_i;
-    generate
-        for (fake_round_keys_i = 0; fake_round_keys_i <= 10; fake_round_keys_i = fake_round_keys_i + 1) begin : g_unpack_fake_round_keys
-            assign fake_round_keys[fake_round_keys_i] = fake_round_keys_flat[128*fake_round_keys_i +: 128];
-        end
-    endgenerate
     wire [127:0] fake_sub_bytes_out;
     wire [127:0] fake_shift_rows_out;
     wire [127:0] fake_mix_columns_out;
@@ -76,9 +66,15 @@ module aes (
     wire [127:0] fake_add_round_key_out;
     reg [127:0] fake_round_key;
 
-    key_expansion u_fake_key_expansion(
-        .key(fake_key),
-        .round_keys(fake_round_keys_flat)
+    // On-the-fly key schedule (beads fpga-q3l): `fake_key` is read only on start; each
+    // cycle derives the next round key from the current one in `fake_round_key`.
+    wire [127:0] fake_key_step_in    = processing ? fake_round_key : fake_key;
+    wire [3:0]   fake_key_step_round = processing ? real_round + 4'd1 : 4'd1;
+    wire [127:0] fake_next_round_key;
+    aes_key_step u_fake_key_step (
+        .rk_in(fake_key_step_in),
+        .round(fake_key_step_round),
+        .rk_out(fake_next_round_key)
     );
 
     sub_bytes u_fake_sub_bytes(
@@ -116,10 +112,10 @@ module aes (
             fake_round_key <= 128'b0;
         end else if (start && !processing) begin
             // Both paths start with same plaintext, different keys
-            real_state <= plaintext ^ real_round_keys[0];
-            fake_state <= plaintext ^ fake_round_keys[0];
-            real_round_key <= real_round_keys[1];
-            fake_round_key <= fake_round_keys[1];
+            real_state <= plaintext ^ key;
+            fake_state <= plaintext ^ fake_key;
+            real_round_key <= real_next_round_key;
+            fake_round_key <= fake_next_round_key;
             real_round <= 4'd1;
             processing <= 1'b1;
             ready <= 1'b0;
@@ -129,8 +125,8 @@ module aes (
                 real_state <= real_add_round_key_out;
                 fake_state <= fake_add_round_key_out;
                 if (real_round < 4'd10) begin
-                    real_round_key <= real_round_keys[real_round + 1];
-                    fake_round_key <= fake_round_keys[real_round + 1];
+                    real_round_key <= real_next_round_key;
+                    fake_round_key <= fake_next_round_key;
                 end
                 real_round <= real_round + 1;
             end else begin

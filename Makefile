@@ -29,7 +29,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 
@@ -72,6 +72,10 @@ keccak:
 # Regenerate Keccak test vectors (expected digests from Python hashlib)
 keccak_vectors:
 	python3 -I scripts/gen_keccak_vectors.py testbenches/keccak_vectors.h
+
+# Regenerate AES test vectors (expected ciphertexts from Python cryptography / OpenSSL)
+aes_vectors:
+	python3 -I scripts/gen_aes_vectors.py testbenches/aes_vectors.h
 
 # NTT butterfly, built once per modulus (ML-KEM q=3329, ML-DSA q=8380417)
 ntt_mlkem:

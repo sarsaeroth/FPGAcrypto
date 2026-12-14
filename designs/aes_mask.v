@@ -16,14 +16,6 @@ module aes (
     reg processing;
     reg sub_phase;
 
-    wire [127:0] round_keys [0:10];
-    wire [1407:0] round_keys_flat;
-    genvar round_keys_i;
-    generate
-        for (round_keys_i = 0; round_keys_i <= 10; round_keys_i = round_keys_i + 1) begin : g_unpack_round_keys
-            assign round_keys[round_keys_i] = round_keys_flat[128*round_keys_i +: 128];
-        end
-    endgenerate
 
     wire [127:0] sub_bytes_out;
     wire [127:0] sub_bytes_mask_out;
@@ -38,9 +30,15 @@ module aes (
 
     reg [127:0] round_key;
 
-    key_expansion u_key_expansion(
-        .key(key),
-        .round_keys(round_keys_flat)
+    // On-the-fly key schedule (beads fpga-q3l): `key` is read only on start; each
+    // cycle derives the next round key from the current one in `round_key`.
+    wire [127:0] key_step_in    = processing ? round_key : key;
+    wire [3:0]   key_step_round = processing ? round + 4'd1 : 4'd1;
+    wire [127:0] next_round_key;
+    aes_key_step u_key_step (
+        .rk_in(key_step_in),
+        .round(key_step_round),
+        .rk_out(next_round_key)
     );
 
     sub_bytes_masked u_sub_bytes(
@@ -89,10 +87,10 @@ module aes (
             round_key <= 128'b0;
         end else if (start && !processing) begin
             // Apply mask to plaintext, then initial AddRoundKey
-            // state = (plaintext ^ mask) ^ round_keys[0]
-            state <= (plaintext ^ mask) ^ round_keys[0];
+            // state = (plaintext ^ mask) ^ key
+            state <= (plaintext ^ mask) ^ key;
             mask_state <= mask;
-            round_key <= round_keys[1];
+            round_key <= next_round_key;
             round <= 4'd1;
             processing <= 1'b1;
             ready <= 1'b0;
@@ -107,7 +105,7 @@ module aes (
                     state <= add_round_key_out;
                     mask_state <= mc_or_bypass_mask;
                     if (round < 4'd10) begin
-                        round_key <= round_keys[round + 1];
+                        round_key <= next_round_key;
                     end
                     round <= round + 1;
                     sub_phase <= 1'b0;

@@ -1,5 +1,6 @@
 #include "Vaes.h"
 #include "verilated.h"
+#include "aes_tb_common.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -82,6 +83,11 @@ int main(int argc, char **argv) {
             all_pass = false;
         }
     }
+
+    // Random vectors vs OpenSSL with a fresh pseudo-random mask per run
+    all_pass &= aes_check_vectors(tb, "AES Masked random", [](Vaes *t, int v) {
+        for (int i = 0; i < 4; i++) t->mask[i] = 0x9e3779b9u * (uint32_t)(4 * v + i + 1);
+    }, 100, nullptr) == 0;
 
     printf("AES Masked overall: %s\n", all_pass ? "PASS" : "FAIL");
 

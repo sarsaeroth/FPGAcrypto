@@ -8,7 +8,7 @@ timing. CPRE 5810 (Iowa State) term project.
 ## Layout
 
 - `designs/aes_common.v`: the AES primitives shared by all four AES variants (`aes_sbox`,
-  `key_expansion`, `sub_bytes`, `shift_rows`, `mix_columns`, `add_round_key`). Each
+  `aes_key_step`, `sub_bytes`, `shift_rows`, `mix_columns`, `add_round_key`). Each
   `designs/aes_<variant>.v` holds only its top module `aes` plus variant-specific modules,
   and must be built together with `aes_common.v` (the Makefile does this).
 - Other `designs/*.v`: one self-contained file per design.
@@ -47,7 +47,7 @@ make clean
   YoWASP runs in a WASM sandbox that sees only the current directory, so use relative paths only.
   The RSA designs are excluded: their 64-bit `%` did not finish synthesizing in 30 min.
 - RTL must parse in Yosys as well as Verilator. In particular, no unpacked-array ports; flatten
-  them (see `key_expansion` in `aes_common.v`). Cores without input registers get a timing wrapper in
+  them into packed buses. Cores without input registers get a timing wrapper in
   `designs/synth_wrappers/`, because nextpnr only times register-to-register paths.
 - Flags are `-Wall -Wno-DECLFILENAME`, and lint warnings are fatal. Keep new RTL warning-clean.
 - Every design builds into its own `--Mdir` (`obj_dir`, `obj_dir_mask`, `obj_dir_rsa`, ...); the AES
@@ -64,13 +64,15 @@ make clean
   (key `2b7e1516...`, PT `3243f6a8...`, CT `3925841d02dc09fbdc118597196a0b32`).
   RSA uses n=3233, e=17, m=65, giving 2790.
 - Testbenches print a `CYCLES <design> <n>` line. That is the hardware latency metric (see Gotchas).
-- Check every RTL change against an independent reference (Python `pow()`, or an AES
-  library), not only the single built-in vector.
+- Check every RTL change against an independent reference (Python `pow()`, `hashlib`,
+  `cryptography`/OpenSSL), not only the single built-in vector. AES testbenches use
+  `testbenches/aes_tb_common.h` + `aes_vectors.h` (`make aes_vectors`): 64 OpenSSL vectors,
+  with `key`/`plaintext` changed right after `start`. Cores must capture their inputs on `start`.
 
 ## Gotchas
 
-- RTL is behavioral and simulation-oriented. `%` and `/` in the RSA designs and the
-  combinational 11-round key expansion are not realistic FPGA hardware. Say so before
+- RTL is behavioral and simulation-oriented. `%` and `/` in the RSA designs are not
+  realistic FPGA hardware. Say so before
   claiming area, timing or synthesis results.
 - Keep hardware timing and system timing separate (`fpga-9dd`). Hardware latency is RTL
   cycles from the testbench divided by f_max from synthesis. gem5 is for the *software*

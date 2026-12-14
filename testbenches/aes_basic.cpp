@@ -1,5 +1,6 @@
 #include "Vaes.h"
 #include "verilated.h"
+#include "aes_tb_common.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -60,8 +61,12 @@ int main(int argc, char **argv) {
     printf("  EX: %08x%08x%08x%08x\n",
            expected[3], expected[2], expected[1], expected[0]);
 
+    // Random vectors vs OpenSSL, with key/plaintext changed right after start
+    pass &= aes_check_vectors(tb, "AES Basic random", [](Vaes *, int) {}, 50, nullptr) == 0;
+
     printf("CYCLES aes_basic %d\n", cycles);
 
     delete tb;
+    printf("AES Basic overall: %s\n", pass ? "PASS" : "FAIL");
     return pass ? 0 : 1;
 }

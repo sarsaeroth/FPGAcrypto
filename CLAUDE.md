@@ -34,6 +34,8 @@ make            # build every design
 make test       # build, then run every testbench; exits non-zero at the end if any failed
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
+make aes_vectors     # testbenches/aes_vectors.h (Python cryptography / OpenSSL)
+make rsa_vectors     # testbenches/rsa_vectors.h (Python pow())
 make clean
 ```
 
@@ -62,7 +64,10 @@ make clean
   are written word-reversed (see `aes_basic.cpp`).
 - Known-answer vectors: AES uses FIPS-197 App. B
   (key `2b7e1516...`, PT `3243f6a8...`, CT `3925841d02dc09fbdc118597196a0b32`).
-  RSA uses n=3233, e=17, m=65, giving 2790.
+  RSA uses n=3233, e=17, m=65, giving 2790 (`rsa_basic`, encryption). `rsa_ladder` and `rsa_blind`
+  are decryption cores (`c`, `d` -> `m`), because side-channel protection only matters for the
+  private exponent; they use `testbenches/rsa_vectors.h` (`make rsa_vectors`, Python `pow()`),
+  starting with d=2753, c=2790 -> 65.
 - Testbenches print a `CYCLES <design> <n>` line. That is the hardware latency metric (see Gotchas).
 - Check every RTL change against an independent reference (Python `pow()`, `hashlib`,
   `cryptography`/OpenSSL), not only the single built-in vector. AES testbenches use

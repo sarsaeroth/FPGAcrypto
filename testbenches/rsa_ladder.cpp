@@ -1,5 +1,13 @@
+// Testbench for designs/rsa_ladder.v: RSA decryption m = c^d mod n (Montgomery ladder).
+//
+// Runs the 64 toy-RSA vectors from testbenches/rsa_vectors.h (expected m from Python
+// pow(); make rsa_vectors) back to back without reset, starting with the project's
+// known-answer key: n = 3233, d = 2753, c = 2790 -> m = 65. Inputs are overwritten
+// right after start (the core must capture them). The latency must be the same for
+// every vector: the ladder's timing must not depend on d or c.
 #include "Vrsa_ladder.h"
 #include "verilated.h"
+#include "rsa_vectors.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -14,44 +22,55 @@ int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     Vrsa_ladder *tb = new Vrsa_ladder;
 
-    // RSA test: n=3233, e=17, message=65, expected cipher=2790
-    tb->n = 3233;
-    tb->e = 17;
-    tb->message = 65;
     tb->clk = 0;
     tb->rst_n = 0;
     tb->start = 0;
-
-    // Reset
     tick(tb);
     tick(tb);
-
-    // Release reset
     tb->rst_n = 1;
     tick(tb);
 
-    // Start computation
-    tb->start = 1;
-    tick(tb);
-    tb->start = 0;
-
-    // Wait for done
-    int cycles = 0;
-    const int max_cycles = 10000;
-    while (cycles < max_cycles) {
+    int failures = 0;
+    int latency = -1;
+    bool constant = true;
+    for (int v = 0; v < kNumRsaVectors; v++) {
+        const RsaVector &x = kRsaVectors[v];
+        tb->n = x.n;
+        tb->d = x.d;
+        tb->c = x.c;
+        tb->start = 1;
         tick(tb);
-        cycles++;
-        if (tb->done) break;
+        tb->start = 0;
+        tb->n = 0xffffffffu;
+        tb->d = 0x5a5a5a5au;
+        tb->c = 12345;
+
+        int cycles = 0;
+        while (cycles < 10000) {
+            tick(tb);
+            cycles++;
+            if (tb->done) break;
+        }
+        if (latency < 0) latency = cycles;
+        else if (cycles != latency) constant = false;
+
+        const bool pass = tb->done && tb->m == x.m;
+        if (v == 0) {
+            printf("RSA Ladder known answer (n=3233, d=2753, c=2790): %s (m=%u, expected %u, %d cycles)\n",
+                   pass ? "PASS" : "FAIL", tb->m, x.m, cycles);
+        }
+        if (!pass && failures++ < 5) {
+            printf("  vector %d: n=%u d=%u c=%u: m=%u, expected %u (Python pow)\n", v, x.n, x.d, x.c, tb->m, x.m);
+        }
     }
+    printf("RSA Ladder: %d decryption vectors vs Python pow(), inputs changed after start: %s\n",
+           kNumRsaVectors, failures ? "FAIL" : "PASS");
+    printf("RSA Ladder constant latency across d and c: %s (%d cycles)\n", constant ? "PASS" : "FAIL", latency);
 
-    uint32_t expected = 2790;
-    bool pass = tb->done && (tb->cipher == expected);
-
-    printf("RSA Ladder: %s (%d cycles)\n", pass ? "PASS" : "FAIL", cycles);
-    printf("  cipher: %u (expected: %u)\n", tb->cipher, expected);
-
-    printf("CYCLES rsa_ladder %d\n", cycles);
+    const bool all_pass = failures == 0 && constant;
+    printf("CYCLES rsa_ladder %d\n", latency);
+    printf("RSA Ladder overall: %s\n", all_pass ? "PASS" : "FAIL");
 
     delete tb;
-    return pass ? 0 : 1;
+    return all_pass ? 0 : 1;
 }

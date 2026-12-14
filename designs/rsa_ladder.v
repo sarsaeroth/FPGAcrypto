@@ -1,15 +1,18 @@
-// RSA with Montgomery ladder - SPA resistant
-// Always performs both multiply and square on every iteration
-// Exponent bit only controls which register pair is updated via constant-time swap
-// From a power trace, every cycle looks identical
+// RSA decryption m = c^d mod n with a Montgomery ladder - SPA resistant
+// Always performs both multiply and square on every iteration, for all 32 bits of d,
+// so the operation sequence and the latency (33 cycles) do not depend on d.
+// Exponent bit only controls which register pair is updated via constant-time swap.
+// The protected operand is the private exponent d (beads fpga-s5q); protecting the
+// public e, as this core originally did, hides nothing.
+// Toy size: n < 2^32, with behavioral 64-bit `%` (not realistic FPGA hardware).
 module rsa_ladder(
     input clk,
     input rst_n,
     input start,
-    input [31:0] message,
-    input [31:0] e,
+    input [31:0] c,          // ciphertext
+    input [31:0] d,          // private exponent
     input [31:0] n,
-    output reg [31:0] cipher,
+    output reg [31:0] m,     // plaintext c^d mod n
     output reg done
 );
 
@@ -45,14 +48,14 @@ module rsa_ladder(
             modulus <= 64'd0;
             bit_idx <= 5'd0;
             done <= 1'b0;
-            cipher <= 32'd0;
+            m <= 32'd0;
         end else begin
             case (state)
                 IDLE: begin
                     if (start) begin
                         R0 <= 64'd1;
-                        R1 <= {32'b0, message} % {32'b0, n};
-                        exponent <= e;
+                        R1 <= {32'b0, c} % {32'b0, n};
+                        exponent <= d;
                         modulus <= {32'b0, n};
                         bit_idx <= 5'd31;  // Start from MSB
                         state <= COMPUTE;
@@ -80,7 +83,7 @@ module rsa_ladder(
                 end
 
                 DONE: begin
-                    cipher <= R0[31:0];
+                    m <= R0[31:0];
                     done <= 1'b1;
                     state <= IDLE;
                 end

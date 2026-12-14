@@ -1,14 +1,17 @@
-// Testbench for designs/rsa_blind.v (message blinding).
+// Testbench for designs/rsa_blind.v: blinded RSA decryption m = c^d mod n.
 //
-// n = 3233 = 61 * 53, e = 17, m = 65: expected 2790 (CLAUDE.md known-answer vector).
-// 1. Invertible r (gcd(r, n) = 1): cipher = 2790, error = 0.
-// 2. Non-invertible r (beads fpga-k06): multiples of 61 or 53, r = 0 and r = n.
-//    Must finish with done = 1, error = 1 and cipher = 0. The old design returned
-//    wrong ciphertexts (r=61 -> 1342, r=53 -> 265) with no error.
-// Runs are back to back without reset, alternating good and bad r, and the inputs
-// are overwritten right after start (the core must capture them).
+// 1. The 64 toy-RSA vectors from testbenches/rsa_vectors.h (expected m from Python
+//    pow(), each with a blinding factor r with gcd(r, n) = 1; make rsa_vectors),
+//    starting with the known answer n = 3233, d = 2753, c = 2790 -> m = 65.
+// 2. Non-invertible r (beads fpga-k06): multiples of 61 or 53 for n = 3233, r = 0,
+//    r = n and r = 2n. Must finish with done = 1, error = 1 and m = 0.
+// 3. Timing vs d (beads fpga-8y5): with n, e, r and c fixed, d of very different
+//    Hamming weight and length must give the same latency.
+// All runs are back to back without reset, and the inputs are overwritten right
+// after start (the core must capture them).
 #include "Vrsa_blind.h"
 #include "verilated.h"
+#include "rsa_vectors.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -19,17 +22,33 @@ static void tick(Vrsa_blind *tb) {
     tb->eval();
 }
 
+// One decryption. Returns the cycle count from start to done.
+static int run(Vrsa_blind *tb, uint32_t n, uint32_t e, uint32_t d, uint32_t c, uint32_t r) {
+    tb->n = n;
+    tb->e = e;
+    tb->d = d;
+    tb->c = c;
+    tb->rand_r = r;
+    tb->start = 1;
+    tick(tb);
+    tb->start = 0;
+    tb->n = 0xffffffffu;
+    tb->e = 3;
+    tb->d = 0x5a5a5a5au;
+    tb->c = 12345;
+    tb->rand_r = 61;
+    int cycles = 0;
+    while (cycles < 10000) {
+        tick(tb);
+        cycles++;
+        if (tb->done) break;
+    }
+    return cycles;
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     Vrsa_blind *tb = new Vrsa_blind;
-
-    const uint32_t kN = 3233, kE = 17, kMsg = 65, kExpected = 2790;
-    struct Case { uint32_t r; bool invertible; };
-    const Case cases[] = {
-        {7, true}, {61, false}, {13, true}, {53, false}, {101, true}, {0, false},
-        {1000, true}, {3233, false}, {3232, true}, {6466, false}, {122, false}, {3234, true},
-    };
-    const int kCases = sizeof(cases) / sizeof(cases[0]);
 
     tb->clk = 0;
     tb->rst_n = 0;
@@ -40,37 +59,58 @@ int main(int argc, char **argv) {
     tick(tb);
 
     bool all_pass = true;
-    for (int t = 0; t < kCases; t++) {
-        tb->n = kN;
-        tb->e = kE;
-        tb->message = kMsg;
-        tb->rand_r = cases[t].r;
-        tb->start = 1;
-        tick(tb);
-        tb->start = 0;
-        // Clobber the inputs the core should already have captured (n is only read on start).
-        tb->message = 0;
-        tb->e = 3;
-        tb->rand_r = 61;
 
-        int cycles = 0;
-        while (cycles < 10000) {
-            tick(tb);
-            cycles++;
-            if (tb->done) break;
+    // 1. Decryption vectors
+    int failures = 0;
+    for (int v = 0; v < kNumRsaVectors; v++) {
+        const RsaVector &x = kRsaVectors[v];
+        const int cycles = run(tb, x.n, x.e, x.d, x.c, x.r);
+        const bool pass = tb->done && !tb->error && tb->m == x.m;
+        if (v == 0) {
+            printf("RSA Blind known answer (n=3233, d=2753, c=2790, r=%u): %s (m=%u, expected %u, %d cycles)\n",
+                   x.r, pass ? "PASS" : "FAIL", tb->m, x.m, cycles);
         }
-
-        bool pass;
-        if (cases[t].invertible) {
-            pass = tb->done && !tb->error && tb->cipher == kExpected;
-        } else {
-            pass = tb->done && tb->error && tb->cipher == 0;
+        if (!pass && failures++ < 5) {
+            printf("  vector %d: n=%u d=%u c=%u r=%u: m=%u error=%d, expected %u (Python pow)\n", v, x.n, x.d, x.c,
+                   x.r, tb->m, tb->error, x.m);
         }
-        printf("RSA Blind (r=%u, %s): %s (%d cycles, cipher=%u, error=%d)\n", cases[t].r,
-               cases[t].invertible ? "invertible" : "not invertible: expect error", pass ? "PASS" : "FAIL",
-               cycles, tb->cipher, tb->error);
-        all_pass &= pass;
     }
+    printf("RSA Blind: %d decryption vectors vs Python pow(), inputs changed after start: %s\n", kNumRsaVectors,
+           failures ? "FAIL" : "PASS");
+    all_pass &= failures == 0;
+
+    // 2. Non-invertible blinding factors (n = 3233 = 61 * 53), interleaved with good runs
+    const uint32_t bad_r[] = {61, 53, 122, 0, 3233, 6466};
+    int bad_fail = 0;
+    for (uint32_t r : bad_r) {
+        run(tb, 3233, 17, 2753, 2790, r);
+        const bool pass = tb->done && tb->error && tb->m == 0;
+        if (!pass) {
+            bad_fail++;
+            printf("  r=%u: m=%u error=%d, expected error\n", r, tb->m, tb->error);
+        }
+        run(tb, 3233, 17, 2753, 2790, 7);
+        if (!(tb->done && !tb->error && tb->m == 65)) {
+            bad_fail++;
+            printf("  good run after r=%u: m=%u error=%d, expected 65\n", r, tb->m, tb->error);
+        }
+    }
+    printf("RSA Blind non-invertible r (61, 53, 122, 0, n, 2n) -> error, no sticky error: %s\n",
+           bad_fail ? "FAIL" : "PASS");
+    all_pass &= bad_fail == 0;
+
+    // 3. Latency must not depend on d (only timing is checked here, not the value)
+    const uint32_t ds[] = {1, 2753, 0x80000000u, 0xffffffffu, 0x55555555u};
+    int first = -1;
+    bool constant = true;
+    for (uint32_t d : ds) {
+        const int cycles = run(tb, 3233, 17, d, 2790, 7);
+        if (first < 0) first = cycles;
+        else if (cycles != first) constant = false;
+    }
+    printf("RSA Blind latency independent of d (5 exponents, fixed n, e, r, c): %s (%d cycles)\n",
+           constant ? "PASS" : "FAIL", first);
+    all_pass &= constant;
 
     printf("RSA Blind overall: %s\n", all_pass ? "PASS" : "FAIL");
 

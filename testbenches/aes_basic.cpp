@@ -60,6 +60,8 @@ int main(int argc, char **argv) {
     printf("  EX: %08x%08x%08x%08x\n",
            expected[3], expected[2], expected[1], expected[0]);
 
+    printf("CYCLES aes_basic %d\n", cycles);
+
     delete tb;
     return pass ? 0 : 1;
 }

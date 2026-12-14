@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
     const uint32_t expected[4]  = {0x196a0b32, 0xdc118597, 0x02dc09fb, 0x3925841d};
 
     bool all_pass = true;
+    int latency = -1;  // fault-free latency; detected faults abort early
 
     // ===== Test 1: Normal operation (no fault) =====
     {
@@ -54,6 +55,7 @@ int main(int argc, char **argv) {
             if (tb->ciphertext[i] != expected[i]) pass = false;
         }
         pass = pass && !tb->error;
+        latency = cycles;
 
         printf("AES Fault (no fault): %s (%d cycles, error=%d)\n", pass ? "PASS" : "FAIL", cycles, tb->error);
         if (!pass) {
@@ -143,6 +145,8 @@ int main(int argc, char **argv) {
     }
 
     printf("AES Fault overall: %s\n", all_pass ? "PASS" : "FAIL");
+
+    printf("CYCLES aes_fault %d\n", latency);
 
     delete tb;
     return all_pass ? 0 : 1;

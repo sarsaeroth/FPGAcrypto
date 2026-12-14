@@ -50,6 +50,8 @@ int main(int argc, char **argv) {
     printf("RSA Ladder: %s (%d cycles)\n", pass ? "PASS" : "FAIL", cycles);
     printf("  cipher: %u (expected: %u)\n", tb->cipher, expected);
 
+    printf("CYCLES rsa_ladder %d\n", cycles);
+
     delete tb;
     return pass ? 0 : 1;
 }

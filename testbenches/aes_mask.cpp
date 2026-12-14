@@ -31,6 +31,7 @@ int main(int argc, char **argv) {
     const int num_masks = 4;
 
     bool all_pass = true;
+    int latency = -1;  // must be identical for every run
 
     for (int m = 0; m < num_masks; m++) {
         // Reset
@@ -63,6 +64,9 @@ int main(int argc, char **argv) {
             if (tb->ready) break;
         }
 
+        if (latency < 0) latency = cycles;
+        else if (latency != cycles) all_pass = false;
+
         // Verify
         bool pass = true;
         for (int i = 0; i < 4; i++) {
@@ -80,6 +84,8 @@ int main(int argc, char **argv) {
     }
 
     printf("AES Masked overall: %s\n", all_pass ? "PASS" : "FAIL");
+
+    printf("CYCLES aes_mask %d\n", latency);
 
     delete tb;
     return all_pass ? 0 : 1;

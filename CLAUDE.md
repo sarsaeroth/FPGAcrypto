@@ -1,0 +1,116 @@
+# CLAUDE.md
+
+FPGAcrypto: Verilog implementations of AES-128 and toy 32-bit RSA, each with a
+side-channel / fault countermeasure variant. Verilator compiles each design plus a C++
+testbench into a native binary; that binary can then be run under gem5 (SE mode) for
+timing. CPRE 5810 (Iowa State) term project.
+
+## Layout
+
+- `designs/*.v`: one self-contained file per variant. **Every AES file defines its own
+  copies of `aes`, `key_expansion`, `sub_bytes`, `shift_rows`, `mix_columns`,
+  `add_round_key`** (the files share no code). A fix to a shared primitive has to go into
+  all four AES files: `aes_basic`, `aes_mask`, `aes_hiding`, `aes_fault`.
+- `testbenches/*.cpp`: one Verilator C++ harness per design. Each prints PASS/FAIL and
+  returns 0 on pass, 1 on fail.
+- `configs/fpga_config.py`: gem5 SE config (TimingSimpleCPU, DDR3, `--cpu-clock`, default 200MHz).
+- `gem5/`: git submodule. It is usually **not** initialized, so `make sim` needs
+  `git submodule update --init` and a built `gem5/build/X86/gem5.opt` first.
+
+## Build and test
+
+```bash
+make            # build every design
+make test       # build, then run every testbench (stops at the first failing one)
+make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind example
+make clean
+```
+
+- Verilator is not installed natively on this machine. Use Docker:
+  `docker run --rm --user $(id -u):$(id -g) -v "$PWD":/work -w /work --entrypoint make verilator/verilator:latest test`
+  (without `--user`, the build output is owned by root.)
+- Flags are `-Wall -Wno-DECLFILENAME`, and lint warnings are fatal. Keep new RTL warning-clean.
+- All AES variants use top module `aes`, so each must build into its own `--Mdir`
+  (`obj_dir`, `obj_dir_mask`, ...). A new AES variant needs a new Mdir, a new `-o` name,
+  `test`/`sim`/`clean` entries, and a `.gitignore` entry.
+- `rsa` and `example` build into the default `obj_dir`, which they share with `aes_basic`.
+
+## Conventions
+
+- Interface: active-low async reset `rst_n`, a `start` pulse, and `ready` (AES) or `done` (RSA).
+  AES state is 128-bit, MSB first: byte 0 of the FIPS state is `[127:120]`, and columns are 32-bit slices.
+- Testbench words are little-endian: `tb->key[0]` holds bits `[31:0]`, so FIPS hex strings
+  are written word-reversed (see `aes_basic.cpp`).
+- Known-answer vectors: AES uses FIPS-197 App. B
+  (key `2b7e1516...`, PT `3243f6a8...`, CT `3925841d02dc09fbdc118597196a0b32`).
+  RSA uses n=3233, e=17, m=65, giving 2790.
+- Check every RTL change against an independent reference (Python `pow()`, or an AES
+  library), not only the single built-in vector.
+
+## Gotchas
+
+- RTL is behavioral and simulation-oriented. `%` and `/` in the RSA designs and the
+  combinational 11-round key expansion are not realistic FPGA hardware. Say so before
+  claiming area, timing or synthesis results.
+- Keep hardware timing and system timing separate (`fpga-9dd`). Hardware latency is RTL
+  cycles from the testbench divided by f_max from synthesis. gem5 is for the *software*
+  workload, with accelerators modelled as custom instructions using those RTL cycle counts.
+  `make sim` still runs Verilator binaries under gem5. That measures simulator overhead, not
+  the design, so never report it as hardware or side-channel timing.
+- Masks (`aes_mask`), fake keys (`aes_hiding`) and `rand_r` (`rsa_blind`) come from the
+  testbench and are fixed constants. The designs have no RNG.
+
+<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
+## Beads Issue Tracker
+
+This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
+
+### Quick Reference
+
+```bash
+bd ready              # Find available work
+bd show <id>          # View issue details
+bd update <id> --claim  # Claim work
+bd close <id>         # Complete work
+```
+
+### Rules
+
+- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
+- Run `bd prime` for detailed command reference and session close protocol
+- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+
+**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
+
+## Agent Context Profiles
+
+The managed Beads block is task-tracking guidance, not permission to override repository, user, or orchestrator instructions.
+
+- **Conservative (default)**: Use `bd` for task tracking. Do not run git commits, git pushes, or Dolt remote sync unless explicitly asked. At handoff, report changed files, validation, and suggested next commands.
+- **Minimal**: Keep tool instruction files as pointers to `bd prime`; use the same conservative git policy unless active instructions say otherwise.
+- **Team-maintainer**: Only when the repository explicitly opts in, agents may close beads, run quality gates, commit, and push as part of session close. A current "do not commit" or "do not push" instruction still wins.
+
+## Session Completion
+
+This protocol applies when ending a Beads implementation workflow. It is subordinate to explicit user, repository, and orchestrator instructions.
+
+1. **File issues for remaining work** - Create beads for anything that needs follow-up
+2. **Run quality gates** (if code changed) - Tests, linters, builds
+3. **Update issue status** - Close finished work, update in-progress items
+4. **Handle git/sync by active profile**:
+   ```bash
+   # Conservative/minimal/default: report status and proposed commands; wait for approval.
+   git status
+
+   # Team-maintainer opt-in only, unless current instructions forbid it:
+   git pull --rebase
+   git push
+   git status
+   ```
+5. **Hand off** - Summarize changes, validation, issue status, and any blocked sync/commit/push step
+
+**Critical rules:**
+- Explicit user or orchestrator instructions override this Beads block.
+- Do not commit or push without clear authority from the active profile or the current user request.
+- If a required sync or push is blocked, stop and report the exact command and error.
+<!-- END BEADS INTEGRATION -->

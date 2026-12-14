@@ -50,8 +50,8 @@ static int aes_check_vectors(Vaes *tb, const char *name, F set_extra, int max_cy
         else if (cycles != latency) ok = false;
         if (!ok) {
             if (fails < 3) {
-                printf("  %s vector %d: FAIL (ready dropped=%d, cycles=%d) CT=%08x%08x%08x%08x expected %08x%08x%08x%08x\n",
-                       name, v, dropped, cycles, tb->ciphertext[3], tb->ciphertext[2],
+                printf("  %s vector %d: %s (ready dropped=%d, cycles=%d) CT=%08x%08x%08x%08x expected %08x%08x%08x%08x\n",
+                       name, v, tb->ready ? "FAIL" : "TIMEOUT", dropped, cycles, tb->ciphertext[3], tb->ciphertext[2],
                        tb->ciphertext[1], tb->ciphertext[0], t.ct[3], t.ct[2], t.ct[1], t.ct[0]);
             }
             fails++;

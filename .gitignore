@@ -1,5 +1,5 @@
 # Verilator build output
-obj_dir/
+obj_dir*/
 
 # Compiled binaries
 *.o

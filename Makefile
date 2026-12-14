@@ -12,11 +12,22 @@ KECCAK_DIR = obj_dir_keccak
 NTT_MLKEM_DIR = obj_dir_ntt_mlkem
 NTT_MLDSA_DIR = obj_dir_ntt_mldsa
 
+# ECP5 synthesis (Yosys + nextpnr-ecp5). For the pip-installable YoWASP builds:
+#   make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ecp5
+YOSYS ?= yosys
+NEXTPNR ?= nextpnr-ecp5
+SYNTH = YOSYS=$(YOSYS) NEXTPNR=$(NEXTPNR) bash scripts/synth_ecp5.sh
+SYNTH_TARGETS = synth_aes_basic synth_aes_mask synth_aes_hiding synth_aes_fault \
+	synth_keccak synth_ntt_mlkem synth_ntt_mldsa
+# Not in `make synth`: the RSA designs' single-cycle 64-bit % and / did not finish
+# Yosys synthesis within 30 minutes (beads fpga-s4b). The targets remain for experiments.
+SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
+
 # gem5 simulation
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors ntt_mlkem ntt_mldsa example test sim clean
+.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 
@@ -109,6 +120,27 @@ test: all
 	@echo "=== Example ==="
 	@./obj_dir/Vhello
 
+# Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
+synth: $(SYNTH_TARGETS)
+
+synth_aes_basic:  ; $(SYNTH) aes_basic aes_basic_reg "designs/aes_basic.v designs/synth_wrappers/aes_basic_reg.v"
+synth_aes_mask:   ; $(SYNTH) aes_mask aes_mask_reg "designs/aes_mask.v designs/synth_wrappers/aes_mask_reg.v"
+synth_aes_hiding: ; $(SYNTH) aes_hiding aes_hiding_reg "designs/aes_hiding.v designs/synth_wrappers/aes_hiding_reg.v"
+synth_aes_fault:  ; $(SYNTH) aes_fault aes_fault_reg "designs/aes_fault.v designs/synth_wrappers/aes_fault_reg.v"
+synth_rsa_basic:  ; $(SYNTH) rsa_basic rsa_basic designs/rsa_basic.v
+synth_rsa_ladder: ; $(SYNTH) rsa_ladder rsa_ladder designs/rsa_ladder.v
+synth_rsa_blind:  ; $(SYNTH) rsa_blind rsa_blind designs/rsa_blind.v
+synth_keccak:     ; $(SYNTH) keccak keccak designs/keccak.v
+synth_ntt_mlkem:  ; $(SYNTH) ntt_mlkem ntt_bf_reg "designs/ntt_bf.v designs/synth_wrappers/ntt_bf_reg.v" Q=3329 W=12
+synth_ntt_mldsa:  ; $(SYNTH) ntt_mldsa ntt_bf_reg "designs/ntt_bf.v designs/synth_wrappers/ntt_bf_reg.v" Q=8380417 W=23
+
+# Combine synthesis reports with the testbench CYCLES lines into a results table
+synth_report:
+	mkdir -p build results
+	$(MAKE) -s test > build/test.log 2>&1 || true
+	python3 scripts/synth_report.py build/synth build/test.log > results/synth_ecp5.md
+	@cat results/synth_ecp5.md
+
 sim: all
 	@echo "=== gem5: AES Basic ==="
 	$(GEM5_BIN) $(GEM5_CFG) ./$(AES_BASIC_DIR)/Vaes_basic
@@ -132,4 +164,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR)
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR)

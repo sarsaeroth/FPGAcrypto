@@ -17,6 +17,13 @@ module aes (
     reg sub_phase;
 
     wire [127:0] round_keys [0:10];
+    wire [1407:0] round_keys_flat;
+    genvar round_keys_i;
+    generate
+        for (round_keys_i = 0; round_keys_i <= 10; round_keys_i = round_keys_i + 1) begin : g_unpack_round_keys
+            assign round_keys[round_keys_i] = round_keys_flat[128*round_keys_i +: 128];
+        end
+    endgenerate
 
     wire [127:0] sub_bytes_out;
     wire [127:0] sub_bytes_mask_out;
@@ -33,7 +40,7 @@ module aes (
 
     key_expansion u_key_expansion(
         .key(key),
-        .round_keys(round_keys)
+        .round_keys(round_keys_flat)
     );
 
     sub_bytes_masked u_sub_bytes(
@@ -118,7 +125,7 @@ endmodule
 
 module key_expansion (
     input wire [127:0] key,
-    output wire [127:0] round_keys [0:10]
+    output wire [1407:0] round_keys   // round key g is round_keys[128*g +: 128]
 );
     reg [7:0] sbox [0:255];
     initial begin
@@ -180,7 +187,7 @@ module key_expansion (
     genvar g;
     generate
         for (g = 0; g <= 10; g = g + 1) begin : gen_rk
-            assign round_keys[g] = rk[g];
+            assign round_keys[128*g +: 128] = rk[g];
         end
     endgenerate
 

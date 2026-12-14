@@ -39,6 +39,15 @@ make clean
 - Verilator is not installed natively on this machine. Use Docker:
   `docker run --rm --user $(id -u):$(id -g) -v "$PWD":/work -w /work --entrypoint make verilator/verilator:latest test`
   (without `--user`, the build output is owned by root.)
+- Synthesis targets Lattice ECP5 LFE5U-85F, speed grade 6, out of context, using open tools only
+  (no Vivado). `make -j7 synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ecp5` (after
+  `pip install yowasp-yosys yowasp-nextpnr-ecp5`), then `make synth_report` writes `results/synth_ecp5.md`
+  (f_max, area, and latency in cycles and ns, joined to the testbench `CYCLES` lines by design name).
+  YoWASP runs in a WASM sandbox that sees only the current directory, so use relative paths only.
+  The RSA designs are excluded: their 64-bit `%` did not finish synthesizing in 30 min.
+- RTL must parse in Yosys as well as Verilator. In particular, no unpacked-array ports; flatten
+  them (see `key_expansion`). Cores without input registers get a timing wrapper in
+  `designs/synth_wrappers/`, because nextpnr only times register-to-register paths.
 - Flags are `-Wall -Wno-DECLFILENAME`, and lint warnings are fatal. Keep new RTL warning-clean.
 - All AES variants use top module `aes`, so each must build into its own `--Mdir`
   (`obj_dir`, `obj_dir_mask`, ...). A new AES variant needs a new Mdir, a new `-o` name,

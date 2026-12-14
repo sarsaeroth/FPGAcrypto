@@ -17,6 +17,13 @@ module aes (
     reg processing;
 
     wire [127:0] real_round_keys [0:10];
+    wire [1407:0] real_round_keys_flat;
+    genvar real_round_keys_i;
+    generate
+        for (real_round_keys_i = 0; real_round_keys_i <= 10; real_round_keys_i = real_round_keys_i + 1) begin : g_unpack_real_round_keys
+            assign real_round_keys[real_round_keys_i] = real_round_keys_flat[128*real_round_keys_i +: 128];
+        end
+    endgenerate
     wire [127:0] real_sub_bytes_out;
     wire [127:0] real_shift_rows_out;
     wire [127:0] real_mix_columns_out;
@@ -26,7 +33,7 @@ module aes (
 
     key_expansion u_real_key_expansion(
         .key(key),
-        .round_keys(real_round_keys)
+        .round_keys(real_round_keys_flat)
     );
 
     sub_bytes u_real_sub_bytes(
@@ -55,6 +62,13 @@ module aes (
     reg [127:0] fake_state;
 
     wire [127:0] fake_round_keys [0:10];
+    wire [1407:0] fake_round_keys_flat;
+    genvar fake_round_keys_i;
+    generate
+        for (fake_round_keys_i = 0; fake_round_keys_i <= 10; fake_round_keys_i = fake_round_keys_i + 1) begin : g_unpack_fake_round_keys
+            assign fake_round_keys[fake_round_keys_i] = fake_round_keys_flat[128*fake_round_keys_i +: 128];
+        end
+    endgenerate
     wire [127:0] fake_sub_bytes_out;
     wire [127:0] fake_shift_rows_out;
     wire [127:0] fake_mix_columns_out;
@@ -64,7 +78,7 @@ module aes (
 
     key_expansion u_fake_key_expansion(
         .key(fake_key),
-        .round_keys(fake_round_keys)
+        .round_keys(fake_round_keys_flat)
     );
 
     sub_bytes u_fake_sub_bytes(
@@ -132,7 +146,7 @@ endmodule
 
 module key_expansion (
     input wire [127:0] key,
-    output wire [127:0] round_keys [0:10]
+    output wire [1407:0] round_keys   // round key g is round_keys[128*g +: 128]
 );
     reg [7:0] sbox [0:255];
     initial begin
@@ -194,7 +208,7 @@ module key_expansion (
     genvar g;
     generate
         for (g = 0; g <= 10; g = g + 1) begin : gen_rk
-            assign round_keys[g] = rk[g];
+            assign round_keys[128*g +: 128] = rk[g];
         end
     endgenerate
 

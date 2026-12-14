@@ -7,6 +7,10 @@
 //   3. Blind: msg_blind = (msg * r) mod n
 //   4. Compute: cipher_blind = msg_blind^e mod n = msg^e * r^e mod n
 //   5. Unblind: cipher = (cipher_blind * r_inv_e) mod n = msg^e mod n
+//
+// r must be invertible mod n. If gcd(r, n) != 1 (including r mod n == 0), step 1 has
+// no answer: the core finishes with done = 1, error = 1 and cipher = 0, and the caller
+// must retry with a new r (beads fpga-k06). message, e and rand_r are captured on start.
 module rsa_blind(
     input clk,
     input rst_n,
@@ -16,8 +20,11 @@ module rsa_blind(
     input [31:0] n,
     input [31:0] rand_r,
     output reg [31:0] cipher,
-    output reg done
+    output reg done,
+    output reg error         // gcd(rand_r, n) != 1: no inverse, cipher is 0
 );
+
+    reg [31:0] msg_q, e_q, r_q;   // inputs captured on start
 
     reg [63:0] result;
     reg [63:0] base;
@@ -87,13 +94,21 @@ module rsa_blind(
             eea_old_s_neg <= 1'b0;
             eea_new_s_neg <= 1'b0;
             done <= 1'b0;
+            error <= 1'b0;
             cipher <= 32'd0;
+            msg_q <= 32'd0;
+            e_q <= 32'd0;
+            r_q <= 32'd0;
         end else begin
             case (state)
                 IDLE: begin
                     if (start) begin
                         modulus <= {32'b0, n};
+                        msg_q <= message;
+                        e_q <= e;
+                        r_q <= rand_r;
                         done <= 1'b0;
+                        error <= 1'b0;
                         // Initialize EEA: find inverse of rand_r mod n
                         eea_old_r <= {32'b0, n};
                         eea_new_r <= {32'b0, rand_r} % {32'b0, n};
@@ -114,12 +129,17 @@ module rsa_blind(
                         eea_old_s_neg <= eea_new_s_neg;
                         eea_new_s <= next_s_val;
                         eea_new_s_neg <= next_s_neg;
+                    end else if (eea_old_r != 64'd1) begin
+                        // eea_old_r = gcd(r, n) != 1: r has no inverse mod n.
+                        result <= 64'd0;
+                        error <= 1'b1;
+                        state <= DONE_ST;
                     end else begin
                         // eea_old_s holds the inverse magnitude, eea_old_s_neg the sign
                         // Set up to compute r_inv^e mod n
                         result <= 64'd1;
                         base <= r_inv_final;
-                        exponent <= e;
+                        exponent <= e_q;
                         state <= COMP_RINVE;
                     end
                 end
@@ -141,8 +161,8 @@ module rsa_blind(
                 // Phase 3: Blind the message and set up main exponentiation
                 BLIND: begin
                     result <= 64'd1;
-                    base <= ({32'b0, message} * ({32'b0, rand_r} % modulus)) % modulus;
-                    exponent <= e;
+                    base <= ({32'b0, msg_q} * ({32'b0, r_q} % modulus)) % modulus;
+                    exponent <= e_q;
                     state <= COMP_MAIN;
                 end
 

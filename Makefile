@@ -8,14 +8,15 @@ AES_HIDING_DIR = obj_dir_hiding
 AES_FAULT_DIR = obj_dir_fault
 RSA_LADDER_DIR = obj_dir_ladder
 RSA_BLIND_DIR = obj_dir_blind
+KECCAK_DIR = obj_dir_keccak
 
 # gem5 simulation
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind example test sim clean
+.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors example test sim clean
 
-all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind example
+all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak example
 
 aes_basic:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_BASIC_DIR) \
@@ -49,6 +50,14 @@ rsa_blind:
 	$(VERILATOR) $(VFLAGS) --top-module rsa_blind --Mdir $(RSA_BLIND_DIR) \
 		./designs/rsa_blind.v ./testbenches/rsa_blind.cpp
 
+keccak:
+	$(VERILATOR) $(VFLAGS) --top-module keccak --Mdir $(KECCAK_DIR) \
+		./designs/keccak.v ./testbenches/keccak.cpp
+
+# Regenerate Keccak test vectors (expected digests from Python hashlib)
+keccak_vectors:
+	python3 -I scripts/gen_keccak_vectors.py testbenches/keccak_vectors.h
+
 example:
 	$(VERILATOR) $(VFLAGS) --top-module hello \
 		./designs/example.v ./testbenches/example_tb.cpp
@@ -74,6 +83,9 @@ test: all
 	@echo ""
 	@echo "=== RSA Blind ==="
 	@./$(RSA_BLIND_DIR)/Vrsa_blind
+	@echo ""
+	@echo "=== Keccak-f[1600] ==="
+	@./$(KECCAK_DIR)/Vkeccak
 	@echo ""
 	@echo "=== Example ==="
 	@./obj_dir/Vhello
@@ -101,4 +113,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind
+	rm -rf obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(KECCAK_DIR)

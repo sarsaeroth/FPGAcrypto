@@ -11,6 +11,10 @@ timing. CPRE 5810 (Iowa State) term project.
   copies of `aes`, `key_expansion`, `sub_bytes`, `shift_rows`, `mix_columns`,
   `add_round_key`** (the files share no code). A fix to a shared primitive has to go into
   all four AES files: `aes_basic`, `aes_mask`, `aes_hiding`, `aes_fault`.
+- `designs/keccak.v`: Keccak-f[1600] permutation core (24 cycles, constant latency), the first
+  post-quantum kernel. PQC work is tracked under beads epic `fpga-6n1`.
+- `scripts/`: test-vector generators. Expected values must come from an independent library
+  (`hashlib` etc.), never from a model written in this repo.
 - `testbenches/*.cpp`: one Verilator C++ harness per design. Each prints PASS/FAIL and
   returns 0 on pass, 1 on fail.
 - `configs/fpga_config.py`: gem5 SE config (TimingSimpleCPU, DDR3, `--cpu-clock`, default 200MHz).
@@ -22,7 +26,8 @@ timing. CPRE 5810 (Iowa State) term project.
 ```bash
 make            # build every design
 make test       # build, then run every testbench (stops at the first failing one)
-make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind example
+make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak example
+make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
 make clean
 ```
 
@@ -44,6 +49,7 @@ make clean
 - Known-answer vectors: AES uses FIPS-197 App. B
   (key `2b7e1516...`, PT `3243f6a8...`, CT `3925841d02dc09fbdc118597196a0b32`).
   RSA uses n=3233, e=17, m=65, giving 2790.
+- Testbenches print a `CYCLES <design> <n>` line. That is the hardware latency metric (see Gotchas).
 - Check every RTL change against an independent reference (Python `pow()`, or an AES
   library), not only the single built-in vector.
 

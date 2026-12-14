@@ -10,6 +10,7 @@ module aes_fault_reg (
     input  wire [127:0] key,
     input  wire [127:0] plaintext,
     input  wire [127:0] fault_inject,
+    input  wire [127:0] fault_key,
     input  wire [3:0] fault_round,
     output wire [127:0] ciphertext,
     output wire ready,
@@ -19,6 +20,7 @@ module aes_fault_reg (
     reg [127:0] key_q;
     reg [127:0] plaintext_q;
     reg [127:0] fault_inject_q;
+    reg [127:0] fault_key_q;
     reg [3:0] fault_round_q;
 
     always @(posedge clk or negedge rst_n) begin
@@ -27,12 +29,14 @@ module aes_fault_reg (
             key_q <= 128'b0;
             plaintext_q <= 128'b0;
             fault_inject_q <= 128'b0;
+            fault_key_q <= 128'b0;
             fault_round_q <= 4'b0;
         end else begin
             start_q <= start;
             key_q <= key;
             plaintext_q <= plaintext;
             fault_inject_q <= fault_inject;
+            fault_key_q <= fault_key;
             fault_round_q <= fault_round;
         end
     end
@@ -44,6 +48,7 @@ module aes_fault_reg (
         .key(key_q),
         .plaintext(plaintext_q),
         .fault_inject(fault_inject_q),
+        .fault_key(fault_key_q),
         .fault_round(fault_round_q),
         .ciphertext(ciphertext),
         .ready(ready),

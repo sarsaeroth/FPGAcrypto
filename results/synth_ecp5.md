@@ -5,7 +5,7 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | design | f_max (MHz) | LUT4 | FF | DSP 18x18 | EBR | latency (cycles) | latency (ns) |
 |---|---|---|---|---|---|---|---|
 | aes_basic | 96.9 | 3960 | 647 | 0 | 0 | 11 | 113.5 |
-| aes_fault | 49.1 | 10350 | 796 | 0 | 0 | 11 | 224.0 |
+| aes_fault | 62.2 | 11687 | 1169 | 0 | 0 | 11 | 176.9 |
 | aes_hiding | 106.3 | 4028 | 647 | 0 | 0 | 11 | 103.5 |
 | aes_mask | 82.4 | 2981 | 739 | 0 | 16 | 276 | 3348.2 |
 | keccak | 119.4 | 8458 | 1607 | 0 | 0 | 24 | 201.0 |

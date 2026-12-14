@@ -7,7 +7,7 @@ This subdirectory features a collection of Verilog scripts corresponding to vari
 - `aes_basic.v` - Standard AES-128, serial architecture, one round per cycle
 - `aes_mask.v` - AES-128 with first-order Boolean masking by masked S-box table recomputation: 16-bit `mask` input (m, m'), 256-cycle table build plus 20 cycles of rounds (276 cycles total); registers are zeroed between masked values to avoid Hamming-distance leakage; the table uses 16 block RAMs. The key schedule is not masked
 - `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel) for CPA resistance
-- `aes_fault.v` - AES-128 with parity-based concurrent error detection for DFA resistance
+- `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree (11 cycles). Detects any single-lane fault; identical faults in both lanes are not detected
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)
 - `rsa_ladder.v` - RSA with Montgomery ladder for SPA resistance
 - `rsa_blind.v` - RSA with message blinding (Extended Euclidean Algorithm) for DPA resistance

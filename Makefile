@@ -1,8 +1,10 @@
 VERILATOR = verilator
 VFLAGS = --cc --exe --build -Wall -Wno-DECLFILENAME
 
-# Separate output dirs for designs sharing top module name 'aes'
+# One output dir per design (the AES variants share the top module name 'aes')
 AES_BASIC_DIR = obj_dir
+RSA_BASIC_DIR = obj_dir_rsa
+EXAMPLE_DIR = obj_dir_example
 AES_MASK_DIR = obj_dir_mask
 AES_HIDING_DIR = obj_dir_hiding
 AES_FAULT_DIR = obj_dir_fault
@@ -52,7 +54,7 @@ aes_fault:
 		./designs/aes_fault.v ./testbenches/aes_fault.cpp
 
 rsa:
-	$(VERILATOR) $(VFLAGS) --top-module rsa_basic \
+	$(VERILATOR) $(VFLAGS) --top-module rsa_basic --Mdir $(RSA_BASIC_DIR) \
 		./designs/rsa_basic.v ./testbenches/rsa.cpp
 
 rsa_ladder:
@@ -83,42 +85,32 @@ ntt_mldsa:
 		./designs/ntt_bf.v ./testbenches/ntt_bf.cpp
 
 example:
-	$(VERILATOR) $(VFLAGS) --top-module hello \
+	$(VERILATOR) $(VFLAGS) --top-module hello --Mdir $(EXAMPLE_DIR) \
 		./designs/example.v ./testbenches/example_tb.cpp
 
+# Testbench binaries in run order, as "Title:path" (no spaces in titles)
+TESTS = AES_Basic:$(AES_BASIC_DIR)/Vaes_basic \
+	AES_Masked:$(AES_MASK_DIR)/Vaes_mask \
+	AES_Hiding:$(AES_HIDING_DIR)/Vaes_hiding \
+	AES_Fault_Detection:$(AES_FAULT_DIR)/Vaes_fault \
+	RSA_Basic:$(RSA_BASIC_DIR)/Vrsa_basic \
+	RSA_Ladder:$(RSA_LADDER_DIR)/Vrsa_ladder \
+	RSA_Blind:$(RSA_BLIND_DIR)/Vrsa_blind \
+	Keccak-f1600:$(KECCAK_DIR)/Vkeccak \
+	NTT_ML-KEM_q3329:$(NTT_MLKEM_DIR)/Vntt_bf \
+	NTT_ML-DSA_q8380417:$(NTT_MLDSA_DIR)/Vntt_bf \
+	Example:$(EXAMPLE_DIR)/Vhello
+
+# Runs every testbench even if some fail, then exits non-zero if any failed
 test: all
-	@echo "=== AES Basic ==="
-	@./$(AES_BASIC_DIR)/Vaes_basic
-	@echo ""
-	@echo "=== AES Masked ==="
-	@./$(AES_MASK_DIR)/Vaes_mask
-	@echo ""
-	@echo "=== AES Hiding ==="
-	@./$(AES_HIDING_DIR)/Vaes_hiding
-	@echo ""
-	@echo "=== AES Fault Detection ==="
-	@./$(AES_FAULT_DIR)/Vaes_fault
-	@echo ""
-	@echo "=== RSA Basic ==="
-	@./obj_dir/Vrsa_basic
-	@echo ""
-	@echo "=== RSA Ladder ==="
-	@./$(RSA_LADDER_DIR)/Vrsa_ladder
-	@echo ""
-	@echo "=== RSA Blind ==="
-	@./$(RSA_BLIND_DIR)/Vrsa_blind
-	@echo ""
-	@echo "=== Keccak-f[1600] ==="
-	@./$(KECCAK_DIR)/Vkeccak
-	@echo ""
-	@echo "=== NTT butterfly (ML-KEM q=3329) ==="
-	@./$(NTT_MLKEM_DIR)/Vntt_bf
-	@echo ""
-	@echo "=== NTT butterfly (ML-DSA q=8380417) ==="
-	@./$(NTT_MLDSA_DIR)/Vntt_bf
-	@echo ""
-	@echo "=== Example ==="
-	@./obj_dir/Vhello
+	@failed=""; \
+	for t in $(TESTS); do \
+		echo "=== $${t%%:*} ==="; \
+		./$${t#*:} || failed="$$failed $${t%%:*}"; \
+		echo ""; \
+	done; \
+	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; \
+	echo "All testbenches passed."
 
 # Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
 synth: $(SYNTH_TARGETS)
@@ -137,7 +129,7 @@ synth_ntt_mldsa:  ; $(SYNTH) ntt_mldsa ntt_bf_reg "designs/ntt_bf.v designs/synt
 # Combine synthesis reports with the testbench CYCLES lines into a results table
 synth_report:
 	mkdir -p build results
-	$(MAKE) -s test > build/test.log 2>&1 || true
+	@$(MAKE) -s test > build/test.log 2>&1 || { echo "make test failed, so no report was written; see build/test.log" >&2; exit 1; }
 	python3 scripts/synth_report.py build/synth build/test.log > results/synth_ecp5.md
 	@cat results/synth_ecp5.md
 
@@ -155,7 +147,7 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(AES_FAULT_DIR)/Vaes_fault
 	@echo ""
 	@echo "=== gem5: RSA Basic ==="
-	$(GEM5_BIN) $(GEM5_CFG) ./obj_dir/Vrsa_basic
+	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BASIC_DIR)/Vrsa_basic
 	@echo ""
 	@echo "=== gem5: RSA Ladder ==="
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_LADDER_DIR)/Vrsa_ladder
@@ -164,4 +156,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR)
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR)

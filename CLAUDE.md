@@ -30,7 +30,7 @@ timing. CPRE 5810 (Iowa State) term project.
 
 ```bash
 make            # build every design
-make test       # build, then run every testbench (stops at the first failing one)
+make test       # build, then run every testbench; exits non-zero at the end if any failed
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
 make clean
@@ -49,10 +49,9 @@ make clean
   them (see `key_expansion`). Cores without input registers get a timing wrapper in
   `designs/synth_wrappers/`, because nextpnr only times register-to-register paths.
 - Flags are `-Wall -Wno-DECLFILENAME`, and lint warnings are fatal. Keep new RTL warning-clean.
-- All AES variants use top module `aes`, so each must build into its own `--Mdir`
-  (`obj_dir`, `obj_dir_mask`, ...). A new AES variant needs a new Mdir, a new `-o` name,
-  `test`/`sim`/`clean` entries, and a `.gitignore` entry.
-- `rsa` and `example` build into the default `obj_dir`, which they share with `aes_basic`.
+- Every design builds into its own `--Mdir` (`obj_dir`, `obj_dir_mask`, `obj_dir_rsa`, ...); the AES
+  variants all use top module `aes`, so sharing a dir would clobber them. A new design needs a new
+  Mdir, a `TESTS` entry (`Title:path`), and a `clean` entry. `obj_dir*/` is already ignored.
 
 ## Conventions
 

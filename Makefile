@@ -9,14 +9,16 @@ AES_FAULT_DIR = obj_dir_fault
 RSA_LADDER_DIR = obj_dir_ladder
 RSA_BLIND_DIR = obj_dir_blind
 KECCAK_DIR = obj_dir_keccak
+NTT_MLKEM_DIR = obj_dir_ntt_mlkem
+NTT_MLDSA_DIR = obj_dir_ntt_mldsa
 
 # gem5 simulation
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors example test sim clean
+.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors ntt_mlkem ntt_mldsa example test sim clean
 
-all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak example
+all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 
 aes_basic:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_BASIC_DIR) \
@@ -58,6 +60,17 @@ keccak:
 keccak_vectors:
 	python3 -I scripts/gen_keccak_vectors.py testbenches/keccak_vectors.h
 
+# NTT butterfly, built once per modulus (ML-KEM q=3329, ML-DSA q=8380417)
+ntt_mlkem:
+	$(VERILATOR) $(VFLAGS) --top-module ntt_bf --Mdir $(NTT_MLKEM_DIR) \
+		-GQ=3329 -GW=12 -CFLAGS -DNTT_Q=3329 \
+		./designs/ntt_bf.v ./testbenches/ntt_bf.cpp
+
+ntt_mldsa:
+	$(VERILATOR) $(VFLAGS) --top-module ntt_bf --Mdir $(NTT_MLDSA_DIR) \
+		-GQ=8380417 -GW=23 -CFLAGS -DNTT_Q=8380417 \
+		./designs/ntt_bf.v ./testbenches/ntt_bf.cpp
+
 example:
 	$(VERILATOR) $(VFLAGS) --top-module hello \
 		./designs/example.v ./testbenches/example_tb.cpp
@@ -87,6 +100,12 @@ test: all
 	@echo "=== Keccak-f[1600] ==="
 	@./$(KECCAK_DIR)/Vkeccak
 	@echo ""
+	@echo "=== NTT butterfly (ML-KEM q=3329) ==="
+	@./$(NTT_MLKEM_DIR)/Vntt_bf
+	@echo ""
+	@echo "=== NTT butterfly (ML-DSA q=8380417) ==="
+	@./$(NTT_MLDSA_DIR)/Vntt_bf
+	@echo ""
 	@echo "=== Example ==="
 	@./obj_dir/Vhello
 
@@ -113,4 +132,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(KECCAK_DIR)
+	rm -rf obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR)

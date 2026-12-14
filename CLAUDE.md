@@ -7,10 +7,11 @@ timing. CPRE 5810 (Iowa State) term project.
 
 ## Layout
 
-- `designs/*.v`: one self-contained file per variant. **Every AES file defines its own
-  copies of `aes`, `key_expansion`, `sub_bytes`, `shift_rows`, `mix_columns`,
-  `add_round_key`** (the files share no code). A fix to a shared primitive has to go into
-  all four AES files: `aes_basic`, `aes_mask`, `aes_hiding`, `aes_fault`.
+- `designs/aes_common.v`: the AES primitives shared by all four AES variants (`aes_sbox`,
+  `key_expansion`, `sub_bytes`, `shift_rows`, `mix_columns`, `add_round_key`). Each
+  `designs/aes_<variant>.v` holds only its top module `aes` plus variant-specific modules,
+  and must be built together with `aes_common.v` (the Makefile does this).
+- Other `designs/*.v`: one self-contained file per design.
 - `designs/keccak.v`: Keccak-f[1600] permutation core (24 cycles, constant latency), the first
   post-quantum kernel. PQC work is tracked under beads epic `fpga-6n1`.
 - `designs/ntt_bf.v`: NTT butterfly (forward and inverse modes, canonical [0,Q) coefficients, 1-cycle
@@ -46,7 +47,7 @@ make clean
   YoWASP runs in a WASM sandbox that sees only the current directory, so use relative paths only.
   The RSA designs are excluded: their 64-bit `%` did not finish synthesizing in 30 min.
 - RTL must parse in Yosys as well as Verilator. In particular, no unpacked-array ports; flatten
-  them (see `key_expansion`). Cores without input registers get a timing wrapper in
+  them (see `key_expansion` in `aes_common.v`). Cores without input registers get a timing wrapper in
   `designs/synth_wrappers/`, because nextpnr only times register-to-register paths.
 - Flags are `-Wall -Wno-DECLFILENAME`, and lint warnings are fatal. Keep new RTL warning-clean.
 - Every design builds into its own `--Mdir` (`obj_dir`, `obj_dir_mask`, `obj_dir_rsa`, ...); the AES

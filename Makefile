@@ -36,22 +36,22 @@ all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt
 aes_basic:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_BASIC_DIR) \
 		-o Vaes_basic \
-		./designs/aes_basic.v ./testbenches/aes_basic.cpp
+		./designs/aes_basic.v ./designs/aes_common.v ./testbenches/aes_basic.cpp
 
 aes_mask:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_MASK_DIR) \
 		-o Vaes_mask \
-		./designs/aes_mask.v ./testbenches/aes_mask.cpp
+		./designs/aes_mask.v ./designs/aes_common.v ./testbenches/aes_mask.cpp
 
 aes_hiding:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_HIDING_DIR) \
 		-o Vaes_hiding \
-		./designs/aes_hiding.v ./testbenches/aes_hiding.cpp
+		./designs/aes_hiding.v ./designs/aes_common.v ./testbenches/aes_hiding.cpp
 
 aes_fault:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_FAULT_DIR) \
 		-o Vaes_fault \
-		./designs/aes_fault.v ./testbenches/aes_fault.cpp
+		./designs/aes_fault.v ./designs/aes_common.v ./testbenches/aes_fault.cpp
 
 rsa:
 	$(VERILATOR) $(VFLAGS) --top-module rsa_basic --Mdir $(RSA_BASIC_DIR) \
@@ -115,10 +115,10 @@ test: all
 # Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
 synth: $(SYNTH_TARGETS)
 
-synth_aes_basic:  ; $(SYNTH) aes_basic aes_basic_reg "designs/aes_basic.v designs/synth_wrappers/aes_basic_reg.v"
-synth_aes_mask:   ; $(SYNTH) aes_mask aes_mask_reg "designs/aes_mask.v designs/synth_wrappers/aes_mask_reg.v"
-synth_aes_hiding: ; $(SYNTH) aes_hiding aes_hiding_reg "designs/aes_hiding.v designs/synth_wrappers/aes_hiding_reg.v"
-synth_aes_fault:  ; $(SYNTH) aes_fault aes_fault_reg "designs/aes_fault.v designs/synth_wrappers/aes_fault_reg.v"
+synth_aes_basic:  ; $(SYNTH) aes_basic aes_basic_reg "designs/aes_basic.v designs/aes_common.v designs/synth_wrappers/aes_basic_reg.v"
+synth_aes_mask:   ; $(SYNTH) aes_mask aes_mask_reg "designs/aes_mask.v designs/aes_common.v designs/synth_wrappers/aes_mask_reg.v"
+synth_aes_hiding: ; $(SYNTH) aes_hiding aes_hiding_reg "designs/aes_hiding.v designs/aes_common.v designs/synth_wrappers/aes_hiding_reg.v"
+synth_aes_fault:  ; $(SYNTH) aes_fault aes_fault_reg "designs/aes_fault.v designs/aes_common.v designs/synth_wrappers/aes_fault_reg.v"
 synth_rsa_basic:  ; $(SYNTH) rsa_basic rsa_basic designs/rsa_basic.v
 synth_rsa_ladder: ; $(SYNTH) rsa_ladder rsa_ladder designs/rsa_ladder.v
 synth_rsa_blind:  ; $(SYNTH) rsa_blind rsa_blind designs/rsa_blind.v

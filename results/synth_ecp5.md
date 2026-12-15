@@ -5,7 +5,7 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | design | f_max (MHz) | LUT4 | FF | DSP 18x18 | EBR | latency (cycles) | latency (ns) |
 |---|---|---|---|---|---|---|---|
 | aes_basic | 96.9 | 3960 | 647 | 0 | 0 | 11 | 113.5 |
-| aes_fault | 62.2 | 11687 | 1169 | 0 | 0 | 11 | 176.9 |
+| aes_fault | 52.4 | 12697 | 1563 | 0 | 0 | 12 | 229.1 |
 | aes_hiding | 86.9 | 7921 | 1031 | 0 | 0 | 11 | 126.5 |
 | aes_mask | 82.4 | 2981 | 739 | 0 | 16 | 276 | 3348.2 |
 | keccak | 119.4 | 8458 | 1607 | 0 | 0 | 24 | 201.0 |
@@ -18,5 +18,5 @@ The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`do
 
 A countermeasure that never reaches an output can be deleted by synthesis. These checks require its registers to be present after place and route.
 
-- aes_fault: 1169 FF, needs >= 908 (aes_basic 647 + 261: lane B state, round key, round counter, busy + fault_key input register): PASS
+- aes_fault: 1563 FF, needs >= 908 (aes_basic 647 + 261: lane B state, round key, round counter, busy + fault_key input register): PASS
 - aes_hiding: 1031 FF, needs >= 1031 (aes_basic 647 + 384: fake_key input register + fake state and round key): PASS

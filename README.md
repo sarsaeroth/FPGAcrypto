@@ -7,7 +7,7 @@ This subdirectory features a collection of Verilog scripts corresponding to vari
 - `aes_basic.v` - Standard AES-128, serial architecture, one round per cycle
 - `aes_mask.v` - AES-128 with first-order Boolean masking by masked S-box table recomputation: 16-bit `mask` input (m, m'), 256-cycle table build plus 20 cycles of rounds (276 cycles total); registers are zeroed between masked values to avoid Hamming-distance leakage; the table uses 16 block RAMs. The key schedule is not masked
 - `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel). The fake encryption (of the plaintext under a fresh random fake key) adds switching noise but does not remove the real datapath's leakage, so it only raises the number of traces a real attack needs (see Side-channel assessment)
-- `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree (11 cycles). Detects any single-lane fault; identical faults in both lanes are not detected
+- `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree. Lane B runs one cycle behind lane A, so a global clock glitch hits different rounds in the two lanes and is detected too (12 cycles). Not detected: faults on the inputs before capture, or two separate faults timed to hit the same round in both lanes
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)
 - `rsa_ladder.v` - RSA decryption c^d mod n with a Montgomery ladder for SPA resistance (33 cycles for any d)
 - `rsa_blind.v` - RSA decryption with base blinding (c * r^e, then ^d by Montgomery ladder, then * r^-1) for DPA resistance; raises `error` if gcd(r, n) != 1 or n = 0 (`rsa_basic` and `rsa_ladder` also raise `error` for n = 0)
@@ -33,11 +33,11 @@ The RSA designs are not included: their single-cycle 64-bit `%` operators do not
 
 | design | sample points | leaking | expected |
 |---|---|---|---|
-| `aes_basic` | 828 | 415 | leak (positive control) |
+| `aes_basic` | 828 | 422 | leak (positive control) |
 | `aes_mask`, fresh masks | 15,512 | 0 | clean |
 | `aes_mask`, same mask every trace | 15,512 | 247 | leak (positive control) |
 | `aes_hiding` | 1,620 | 422 | leak |
-| `aes_fault` | 1,980 | 883 | leak (not a side-channel countermeasure) |
+| `aes_fault` | 2,327 | 885 | leak (not a side-channel countermeasure) |
 
 Removing the register zeroing from `aes_mask` makes its `state` register leak at |t| up to 150, so the test does detect Hamming-distance leakage between masked values.
 

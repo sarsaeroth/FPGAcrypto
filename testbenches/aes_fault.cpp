@@ -17,9 +17,12 @@ static const int kMaxCycles = 50;
 
 static void clear_faults(Vaes *tb) {
     tb->fault_round = 0;
+    tb->glitch_cycle = 0;
     for (int i = 0; i < 4; i++) {
         tb->fault_inject[i] = 0;
         tb->fault_key[i] = 0;
+        tb->glitch_state[i] = 0;
+        tb->glitch_key[i] = 0;
     }
 }
 
@@ -117,6 +120,43 @@ int main(int argc, char **argv) {
     printf("AES Fault sweep (%d faults: state and round key, rounds 1-10, 1 to 128 bits): %s\n", runs,
            missed ? "FAIL" : "PASS");
     all_pass &= missed == 0;
+
+    // 4. Global glitch (beads fpga-49n): the same fault hits BOTH lanes in the same clock
+    //    cycle, as a clock or voltage glitch would. Duplication alone cannot see it: both
+    //    lanes compute the same wrong ciphertext. Swept over every cycle of the run.
+    int g_missed = 0, g_runs = 0;
+    for (int target = 0; target < 2; target++) {
+        for (int cyc = 1; cyc <= latency; cyc++) {
+            for (int p = 0; p < kPats; p++) {
+                clear_faults(tb);
+                tb->glitch_cycle = cyc;
+                for (int i = 0; i < 4; i++) {
+                    if (target == 0) tb->glitch_state[i] = pats[p].w[i];
+                    else tb->glitch_key[i] = pats[p].w[i];
+                }
+                const int cycles = run_fips(tb);
+                bool zero_ct = true, correct = true;
+                for (int i = 0; i < 4; i++) {
+                    zero_ct = zero_ct && tb->ciphertext[i] == 0;
+                    correct = correct && tb->ciphertext[i] == kAesVectors[0].ct[i];
+                }
+                // A glitch after the last round that touches nothing is harmless: the correct
+                // ciphertext may then be released. Anything else must be caught.
+                const bool ok = tb->ready && cycles == latency &&
+                                ((tb->error && zero_ct) || (!tb->error && correct));
+                g_runs++;
+                if (!ok && g_missed++ < 5) {
+                    printf("  glitch on both lanes' %s \"%s\" in cycle %d: %s: ct=%08x%08x%08x%08x cycles=%d\n",
+                           target ? "round key" : "state", pats[p].name, cyc,
+                           !tb->error ? "wrong ciphertext released" : "detected, but not cleared or latency differs",
+                           tb->ciphertext[3], tb->ciphertext[2], tb->ciphertext[1], tb->ciphertext[0], cycles);
+                }
+            }
+        }
+    }
+    printf("AES Fault global glitch (%d glitches on both lanes, every cycle, state and round key): %s\n", g_runs,
+           g_missed ? "FAIL" : "PASS");
+    all_pass &= g_missed == 0;
 
     // A fault-free run after the sweep must be correct again (no sticky error).
     clear_faults(tb);

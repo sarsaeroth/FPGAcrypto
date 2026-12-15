@@ -70,6 +70,9 @@ make clean
   private exponent; they use `testbenches/rsa_vectors.h` (`make rsa_vectors`, Python `pow()`),
   starting with d=2753, c=2790 -> 65.
 - Testbenches print a `CYCLES <design> <n>` line. That is the hardware latency metric (see Gotchas).
+  Constant-time designs must check that every random/vector run takes exactly `n` cycles (AES:
+  `aes_check_vectors` compares against the FIPS run). Data-dependent designs (`rsa_basic`, and
+  `rsa_blind`, which varies with n, e and r but not d) print `CYCLES <design> <min> <max>`.
 - Check every RTL change against an independent reference (Python `pow()`, `hashlib`,
   `cryptography`/OpenSSL), not only the single built-in vector. AES testbenches use
   `testbenches/aes_tb_common.h` + `aes_vectors.h` (`make aes_vectors`): 64 OpenSSL vectors,

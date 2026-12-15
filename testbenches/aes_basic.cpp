@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
            expected[3], expected[2], expected[1], expected[0]);
 
     // Random vectors vs OpenSSL, with key/plaintext changed right after start
-    pass &= aes_check_vectors(tb, "AES Basic random", [](Vaes *, int) {}, 50, nullptr) == 0;
+    pass &= aes_check_vectors(tb, "AES Basic random", [](Vaes *, int) {}, 50, cycles) == 0;
 
     printf("CYCLES aes_basic %d\n", cycles);
 

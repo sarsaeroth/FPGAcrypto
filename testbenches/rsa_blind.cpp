@@ -62,10 +62,13 @@ int main(int argc, char **argv) {
 
     // 1. Decryption vectors
     int failures = 0;
+    int min_cycles = 1 << 30, max_cycles = 0;
     for (int v = 0; v < kNumRsaVectors; v++) {
         const RsaVector &x = kRsaVectors[v];
         const int cycles = run(tb, x.n, x.e, x.d, x.c, x.r);
         const bool pass = tb->done && !tb->error && tb->m == x.m;
+        if (cycles < min_cycles) min_cycles = cycles;
+        if (cycles > max_cycles) max_cycles = cycles;
         if (v == 0) {
             printf("RSA Blind known answer (n=3233, d=2753, c=2790, r=%u): %s (m=%u, expected %u, %d cycles)\n",
                    x.r, pass ? "PASS" : "FAIL", tb->m, x.m, cycles);
@@ -111,6 +114,10 @@ int main(int argc, char **argv) {
     printf("RSA Blind latency independent of d (5 exponents, fixed n, e, r, c): %s (%d cycles)\n",
            constant ? "PASS" : "FAIL", first);
     all_pass &= constant;
+
+    // The latency does not depend on d (checked above) but does depend on the public
+    // n and e and on r (extended Euclid for r^-1, square-and-multiply for r^e).
+    printf("CYCLES rsa_blind %d %d\n", min_cycles, max_cycles);
 
     printf("RSA Blind overall: %s\n", all_pass ? "PASS" : "FAIL");
 

@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
     // 2. Random vectors vs OpenSSL with a fresh mask pair per run
     all_pass &= aes_check_vectors(tb, "AES Masked random", [](Vaes *t, int v) {
         t->mask = static_cast<uint16_t>(0x9e37u * static_cast<uint32_t>(v + 1) + 0x79b9u);
-    }, kMaxCycles, nullptr) == 0;
+    }, kMaxCycles, latency) == 0;
 
     // 3. Leakage (fixed FIPS plaintext and key, random masks with m != m'): trace the
     //    state register, the sub_q register and the S-box address bus every cycle. In a

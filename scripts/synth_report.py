@@ -38,9 +38,11 @@ def main():
     cycles = {}
     if len(sys.argv) > 2:
         for line in pathlib.Path(sys.argv[2]).read_text().splitlines():
-            m = re.match(r"CYCLES (\S+) (\d+)\s*$", line.strip())
+            # "CYCLES <name> <n>", or "CYCLES <name> <min> <max>" for data-dependent latency
+            m = re.match(r"CYCLES (\S+) (\d+)(?: (\d+))?\s*$", line.strip())
             if m:
-                cycles[m.group(1)] = int(m.group(2))
+                lo = int(m.group(2))
+                cycles[m.group(1)] = (lo, int(m.group(3)) if m.group(3) else lo)
 
     rows = []
     ffs = {}
@@ -52,10 +54,14 @@ def main():
         cells = [str(util.get(k, {}).get("used", 0)) for k, _ in RESOURCES]
         ffs[name] = util.get("TRELLIS_FF", {}).get("used", 0)
         n = cycles.get(name)
-        if n is not None and fmax:
-            lat = f"{n} | {n / fmax * 1000:.1f}"
-        elif n is not None:
-            lat = f"{n} | n/a"
+        if n is not None:
+            lo, hi = n
+            span = str(lo) if lo == hi else f"{lo}-{hi}"
+            if fmax:
+                ns = f"{lo / fmax * 1000:.1f}" if lo == hi else f"{lo / fmax * 1000:.1f}-{hi / fmax * 1000:.1f}"
+            else:
+                ns = "n/a"
+            lat = f"{span} | {ns}"
         else:
             lat = "see note | n/a"
         rows.append(f"| {name} | {fmax:.1f} | " if fmax else f"| {name} | n/a | ")

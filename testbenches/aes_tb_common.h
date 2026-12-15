@@ -16,13 +16,13 @@ static inline void aes_tick(Vaes *tb) {
 // Right after the start edge, `key` and `plaintext` are overwritten with garbage: the
 // core must have captured them on start (beads fpga-q3l). `set_extra(tb, i)` sets any
 // variant-specific inputs (mask, fake_key, fault controls) before each start.
-// Also checks that ready drops on start and returns within max_cycles.
-// Returns the number of failing vectors and stores the latency of the last run.
+// Also checks that ready drops on start and returns within max_cycles, and that every
+// vector takes exactly expected_latency cycles (the FIPS run's latency: beads fpga-l8n).
+// Returns the number of failing vectors.
 template <class F>
 static int aes_check_vectors(Vaes *tb, const char *name, F set_extra, int max_cycles,
-                             int *latency_out) {
+                             int expected_latency) {
     int fails = 0;
-    int latency = -1;
     for (int v = 0; v < kNumAesVectors; v++) {
         const AesVector &t = kAesVectors[v];
         for (int i = 0; i < 4; i++) {
@@ -46,8 +46,7 @@ static int aes_check_vectors(Vaes *tb, const char *name, F set_extra, int max_cy
         }
         bool ok = dropped && tb->ready;
         for (int i = 0; i < 4; i++) ok = ok && tb->ciphertext[i] == t.ct[i];
-        if (latency < 0) latency = cycles;
-        else if (cycles != latency) ok = false;
+        if (cycles != expected_latency) ok = false;
         if (!ok) {
             if (fails < 3) {
                 printf("  %s vector %d: %s (ready dropped=%d, cycles=%d) CT=%08x%08x%08x%08x expected %08x%08x%08x%08x\n",
@@ -57,8 +56,7 @@ static int aes_check_vectors(Vaes *tb, const char *name, F set_extra, int max_cy
             fails++;
         }
     }
-    printf("%s: %d vectors vs OpenSSL, inputs changed after start, constant latency: %s\n",
-           name, kNumAesVectors, fails ? "FAIL" : "PASS");
-    if (latency_out) *latency_out = latency;
+    printf("%s: %d vectors vs OpenSSL, inputs changed after start, all %d cycles: %s\n",
+           name, kNumAesVectors, expected_latency, fails ? "FAIL" : "PASS");
     return fails;
 }

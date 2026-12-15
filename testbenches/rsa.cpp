@@ -5,8 +5,8 @@
 //    rsa_vectors), used both ways: encryption m^e = c and decryption c^d = m.
 // Runs are back to back without reset, with inputs overwritten right after start.
 // A run that never raises done is reported as a timeout, separately from a wrong value.
-// The latency depends on the exponent by design (this is the leaky baseline), so no
-// CYCLES line is printed.
+// The latency depends on the exponent by design (this is the leaky baseline), so the
+// CYCLES line gives the observed min and max.
 #include "Vrsa_basic.h"
 #include "verilated.h"
 #include "rsa_vectors.h"
@@ -61,6 +61,7 @@ int main(int argc, char **argv) {
     all_pass &= kat;
 
     int wrong = 0, timeouts = 0;
+    int min_cycles = kat_cycles, max_cycles = kat_cycles;
     for (int v = 0; v < kNumRsaVectors; v++) {
         const RsaVector &x = kRsaVectors[v];
         for (int dir = 0; dir < 2; dir++) {
@@ -68,6 +69,10 @@ int main(int argc, char **argv) {
             const uint32_t base = dir ? x.c : x.m;
             const uint32_t want = dir ? x.m : x.c;
             const int cycles = run(tb, x.n, exp, base);
+            if (cycles > 0) {
+                if (cycles < min_cycles) min_cycles = cycles;
+                if (cycles > max_cycles) max_cycles = cycles;
+            }
             if (cycles < 0) {
                 if (timeouts++ < 3) printf("  vector %d %s: timeout\n", v, dir ? "decrypt" : "encrypt");
             } else if (tb->cipher != want) {
@@ -82,6 +87,9 @@ int main(int argc, char **argv) {
            "(%d wrong, %d timeouts)\n",
            kNumRsaVectors, (wrong || timeouts) ? "FAIL" : "PASS", wrong, timeouts);
     all_pass &= wrong == 0 && timeouts == 0;
+
+    // Square-and-multiply: latency depends on the exponent, so report the observed range.
+    printf("CYCLES rsa_basic %d %d\n", min_cycles, max_cycles);
 
     printf("RSA overall: %s\n", all_pass ? "PASS" : "FAIL");
 

@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     all_pass &= aes_check_vectors(tb, "AES Fault random (no fault)", [&any_error](Vaes *t, int v) {
         if (v > 0) any_error |= t->error;
         clear_faults(t);
-    }, kMaxCycles, nullptr) == 0;
+    }, kMaxCycles, latency) == 0;
     any_error |= tb->error;
     if (any_error) {
         printf("  unexpected error flag on a fault-free run\n");

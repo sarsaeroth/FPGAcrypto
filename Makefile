@@ -29,7 +29,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla pqc pqc_vectors pqc_rv64 pqc_gem5 all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 
@@ -143,6 +143,34 @@ tvla:
 	done; \
 	if [ -n "$$failed" ]; then echo "TVLA FAILED:$$failed"; exit 1; fi; \
 	echo "TVLA: every variant matched its expected result."
+
+# PQC software baseline (beads fpga-474): pq-crystals reference ML-KEM / ML-DSA, all six
+# parameter sets, checked against NIST ACVP vectors (fetched at a pinned commit, sha256-checked).
+# Needs the submodules: git submodule update --init third_party/kyber third_party/dilithium
+PQC_SETS = mlkem512 mlkem768 mlkem1024 mldsa44 mldsa65 mldsa87
+RISCV_DOCKER = docker run --rm --user $$(id -u):$$(id -g) -v "$$PWD":/work -w /work --entrypoint bash dockcross/linux-riscv64
+pqc_vectors:
+	bash scripts/fetch_acvp.sh build/pqc/acvp
+	python3 -I scripts/gen_pqc_vectors.py build/pqc/acvp build/pqc/vectors
+
+# Native build: quick correctness check on the host
+pqc: pqc_vectors
+	$(MAKE) -C sw/pqc OUT=../../build/pqc/host
+	@for s in $(PQC_SETS); do ./build/pqc/host/$$s kat || exit 1; done
+
+# Static RV64GC build (dockcross toolchain), checked under qemu-riscv64; these are the gem5 binaries
+pqc_rv64: pqc_vectors
+	$(RISCV_DOCKER) -c 'make -C sw/pqc CC=$$CC OUT=../../build/pqc/rv64 LDFLAGS=-static'
+	@for s in $(PQC_SETS); do qemu-riscv64 ./build/pqc/rv64/$$s kat || exit 1; done
+
+# Cycle counts and per-function profile on gem5 RISC-V; writes results/pqc_baseline_gem5.md
+PQC_CPU ?= minor
+# gem5 built in its Docker image links that image's libpython, so it runs there too
+GEM5_RISCV ?= docker run --rm --user $$(id -u):$$(id -g) -e HOME=/tmp -v $$PWD:/work -w /work \
+	ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest gem5/build/RISCV/gem5.opt
+pqc_gem5: pqc_rv64
+	$(RISCV_DOCKER) -c 'for s in $(PQC_SETS); do $${CROSS_TRIPLE}-nm build/pqc/rv64/$${s}_prof > build/pqc/rv64/$${s}_prof.nm; done'
+	GEM5="$(GEM5_RISCV)" NM=cat NM_SUFFIX=.nm bash scripts/run_pqc_gem5.sh $(PQC_CPU)
 
 # Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
 synth: $(SYNTH_TARGETS)

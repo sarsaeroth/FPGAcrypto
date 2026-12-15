@@ -20,16 +20,22 @@ timing. CPRE 5810 (Iowa State) term project.
   `scripts/check_barrett_bound.py Q W` before adding another modulus.
 - gem5 ISA plan (decision `fpga-6ph`): custom instructions on RISC-V first, then x86.
 - `scripts/`: test-vector generators. Expected values must come from an independent library
-  (`hashlib` etc.), never from a model written in this repo.
+  (`hashlib` etc.), never from a model written in this repo. For PQC, the reference is NIST
+  ACVP-Server JSON at a pinned commit, sha256-checked by `scripts/fetch_acvp.sh`.
 - `testbenches/*.cpp`: one Verilator C++ harness per design. Each prints PASS/FAIL and
   returns 0 on pass, 1 on fail.
-- `configs/fpga_config.py`: gem5 SE config (TimingSimpleCPU, DDR3, `--cpu-clock`, default 200MHz).
+- `configs/fpga_config.py`: x86 gem5 SE config used by `make sim` (TimingSimpleCPU, DDR3, `--cpu-clock`,
+  default 200MHz). `configs/riscv_se.py`: RISC-V SE system for the PQC software (gem5 stdlib; MinorCPU,
+  1 GHz, 32K L1s, 256K L2, DDR3).
 - `gem5/`: git submodule, github.com/gem5/gem5 at v26.0.0.0. Fetch it shallow
   (`git submodule update --init --depth 1 gem5`), then build in the gem5 Docker image:
   `docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5
   ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j10 --ignore-style`
   (about an hour; X86 likewise for `make sim`). The binary links that image's libpython, so run it
-  in the same image.
+  in the same image (`make pqc_gem5` does).
+- `third_party/kyber`, `third_party/dilithium`: pq-crystals reference ML-KEM / ML-DSA (submodules).
+  `sw/pqc/` is the harness around them (ACVP checks, rdcycle timing, `-finstrument-functions` profiler).
+  Do not edit the submodules; the harness replaces only `randombytes()`.
 
 ## Build and test
 
@@ -41,6 +47,9 @@ make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_bli
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
 make aes_vectors     # testbenches/aes_vectors.h (Python cryptography / OpenSSL)
 make rsa_vectors     # testbenches/rsa_vectors.h (Python pow())
+make pqc             # ML-KEM/ML-DSA reference code vs NIST ACVP vectors, native build
+make pqc_rv64        # same, static RV64GC build (dockcross Docker image) run under qemu-riscv64
+make pqc_gem5        # cycle counts and per-function profile on gem5 RISC-V -> results/pqc_baseline_gem5.md
 make clean
 ```
 

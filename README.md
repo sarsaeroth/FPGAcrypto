@@ -47,6 +47,18 @@ What this does not show:
 - The interface. The window starts after the inputs are applied, and top-level ports are not sample points: every variant receives an unmasked plaintext and returns the ciphertext, which the test would trivially flag.
 - RSA. The RSA designs are not assessed yet.
 
+## PQC software baseline
+`sw/pqc/` builds the pq-crystals reference ML-KEM (FIPS 203) and ML-DSA (FIPS 204) code (submodules in `third_party/`) for all six parameter sets and checks it against NIST's ACVP test vectors (key generation, encapsulation, decapsulation with valid and modified ciphertexts, deterministic and hedged signing, and verification of valid and modified signatures). This is the "no accelerator" baseline that custom instructions will be measured against.
+
+```bash
+git submodule update --init third_party/kyber third_party/dilithium
+make pqc         # native build + ACVP check
+make pqc_rv64    # static RV64GC build (dockcross Docker image) + ACVP check under qemu-riscv64
+make pqc_gem5    # cycles and per-function profile on gem5 RISC-V -> results/pqc_baseline_gem5.md
+```
+
+On gem5's in-order MinorCPU at 1 GHz (`results/pqc_baseline_gem5.md`), ML-KEM-768 takes about 0.80 / 0.95 / 1.17 million cycles for key generation / encapsulation / decapsulation, and ML-DSA-65 about 2.4 / 7.0 / 2.5 million for key generation / signing / verification. Keccak-f[1600] and the NTT with its pointwise multiplication account for 84-88% of the cycles in every operation. Keccak alone is 29-46% of ML-KEM and 54-67% of ML-DSA key generation and verification. One Keccak-f[1600] permutation costs about 7,700 cycles in software, against 24 cycles for `designs/keccak.v`. One ML-KEM NTT costs about 25,600 cycles, against 896 butterflies at one per cycle for `designs/ntt_bf.v`. Those comparisons leave out moving data between the CPU and an accelerator, which the custom-instruction model (beads `fpga-q3u`) has to add.
+
 ## Configs
 `configs/fpga_config.py` runs a binary on a gem5 TimingSimpleCPU (SE mode). `make sim` runs the Verilator testbench binaries this way, so it measures how long the *simulator* takes on a 200MHz in-order x86 CPU, not the hardware: it is not FPGA timing and not side-channel data. Hardware latency comes from synthesis (above); leakage from `make tvla` (above). The planned use of gem5 is the software side of the PQC work, with the accelerators modelled as custom instructions.
 

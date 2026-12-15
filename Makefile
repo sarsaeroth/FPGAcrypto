@@ -32,7 +32,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces dfa dfa_faults pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa example
 
@@ -185,6 +185,34 @@ cpa:
 	if [ -n "$$failed" ]; then echo "CPA FAILED:$$failed"; exit 1; fi; \
 	echo "CPA: every variant matched its expected result -> results/cpa_aes.md"
 
+# Differential fault analysis of the AES variants (beads fpga-3qk.3): inject faults
+# (`make dfa_faults`, Verilator image), then attack (`make dfa`, native Python + cryptography).
+# design:define:fault model:expected
+DFA_VARIANTS = aes_basic:DFA_BASIC:byte:recover aes_basic:DFA_BASIC:glitch:recover \
+	aes_basic:DFA_BASIC:double:recover aes_fault:DFA_FAULT:byte:fail \
+	aes_fault:DFA_FAULT:glitch:fail aes_fault:DFA_FAULT:double:recover
+DFA_DIRS = obj_dir_dfa_aes_basic obj_dir_dfa_aes_fault
+dfa_faults:
+	@mkdir -p build/dfa; \
+	for v in $(DFA_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); d=$$1; def=$$2; m=$$3; \
+		[ -x obj_dir_dfa_$$d/Vdfa ] || $(VERILATOR) $(VFLAGS) --public-flat-rw -Wno-UNOPTFLAT --top-module aes \
+			--Mdir obj_dir_dfa_$$d -CFLAGS -D$$def -o Vdfa \
+			./designs/$$d.v ./designs/aes_common.v ./testbenches/dfa_aes.cpp > /dev/null || exit 1; \
+		./obj_dir_dfa_$$d/Vdfa build/dfa/$${d}_$$m.txt $$m 32 || exit 1; \
+	done
+dfa:
+	@rm -f build/dfa/results.jsonl; failed=""; \
+	for v in $(DFA_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); d=$$1; m=$$3; exp=$$4; \
+		[ -f build/dfa/$${d}_$$m.txt ] || { echo "build/dfa/$${d}_$$m.txt missing: run make dfa_faults first"; exit 1; }; \
+		python3 -I scripts/dfa_aes.py build/dfa/$${d}_$$m.txt --name $$d:$$m --expect $$exp \
+			--json build/dfa/results.jsonl || failed="$$failed $$d/$$m"; \
+	done; \
+	python3 -I scripts/dfa_aes.py --report build/dfa/results.jsonl > results/dfa_aes.md; \
+	if [ -n "$$failed" ]; then echo "DFA FAILED:$$failed"; exit 1; fi; \
+	echo "DFA: every case matched its expected result -> results/dfa_aes.md"
+
 # Simulated first-order leakage assessment (TVLA) of the AES variants, beads fpga-aq3.
 # Separate builds: --public-flat-rw exposes every internal signal to the harness (keeping
 # them all public makes Verilator see a bit-level false loop in aes_key_step: UNOPTFLAT).
@@ -301,4 +329,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa

@@ -61,6 +61,19 @@ Each cycle already carries about 50 bit flips of algorithmic noise from the rest
 - **Hiding buys little.** The fake datapath adds switching that does not depend on the real key. That raises the noiseless trace count by about 1.6x, and with measurement noise it disappears within the checkpoint resolution.
 - **Fault detection is not a side-channel countermeasure.** `aes_fault` falls like `aes_basic`.
 
+### Key recovery by fault injection (DFA)
+`make dfa_faults` (Verilator) encrypts random plaintexts twice, once cleanly and once with a fault: a random nonzero byte XORed into a random byte of a state register, written between clock edges through Verilator's public signals. `make dfa` runs the Piret-Quisquater attack on round 9 against whatever the core releases. Success again means the recovered key encrypts the recorded plaintexts correctly under OpenSSL. Results with 32 faulted encryptions each (`results/dfa_aes.md`):
+
+| design | fault | faulty ciphertexts released | key recovered |
+|---|---|---|---|
+| `aes_basic` | one byte at the round-9 input (laser, EM) | 32 | yes, from 9 faults |
+| `aes_basic` | clock glitch | 32 | yes, from 9 faults |
+| `aes_fault` | one byte in one lane | 0 (all detected) | no |
+| `aes_fault` | clock glitch, both lanes in the same cycle | 0 (all detected) | no |
+| `aes_fault` | the same fault in each lane at its own round-9 input | 32 | **yes**, from 9 faults |
+
+The last row is the documented limit of duplication: two separate, precisely timed, identical faults defeat it.
+
 What this does not show:
 - Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
 - Glitches. Verilator evaluates settled values, but FPGA logic glitches can combine masked values. A noiseless simulation also cannot measure the benefit of hiding, which works by adding noise.
@@ -144,6 +157,8 @@ make test       # Build and run all functional tests
 make tvla       # Simulated side-channel leakage test of the AES variants
 make cpa_traces # Simulated AES power traces (Verilator)
 make cpa        # Correlation power analysis key recovery on them (Python numpy, cryptography)
+make dfa_faults # Fault injection into the AES cores (Verilator)
+make dfa        # Differential fault analysis key recovery on the results (Python cryptography)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```

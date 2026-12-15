@@ -66,6 +66,8 @@ make test       # build, then run every testbench; exits non-zero at the end if 
 make tvla       # simulated first-order side-channel leakage test (TVLA) of the AES variants
 make cpa_traces # record simulated AES power traces (Verilator image) -> build/cpa/
 make cpa        # correlation power analysis on them (native numpy) -> results/cpa_aes.md
+make dfa_faults # inject faults into aes_basic / aes_fault state registers (Verilator image) -> build/dfa/
+make dfa        # Piret-Quisquater DFA on the released ciphertexts (native) -> results/dfa_aes.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
@@ -152,6 +154,9 @@ make clean
   counts success only if the recovered key encrypts recorded plaintexts under OpenSSL. A protected
   design's "fail" needs a positive control the same attack breaks (`aes_mask_fixed`), or it may only
   mean the model does not fit the design.
+- `make dfa` faults the designs by writing their registers through `find_var()` (`sca_trace.h`),
+  so a design needs no fault hooks; it needs `state` and `round` registers per lane (`kLanes` in
+  `testbenches/dfa_aes.cpp`).
 - `make tvla` is the side-channel check: fixed-vs-random t-test on per-cycle Hamming distance of
   every internal signal (`--public-flat-rw` builds in `obj_dir_tvla_*`). Each variant has an
   expected result in `TVLA_VARIANTS`; `aes_basic` and fixed-mask `aes_mask` are positive controls

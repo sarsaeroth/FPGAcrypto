@@ -74,3 +74,19 @@ static int hd(const Signal &s, const std::vector<uint64_t> &a, const std::vector
     return h;
 }
 
+
+// Data pointer and size of variable `name` in scope `scope` (e.g. "aes", "aes.u_lane_a"),
+// or nullptr. Needs --public-flat-rw; writing through it models a fault in that signal.
+static void *find_var(const std::string &scope, const std::string &name, size_t *bytes = nullptr) {
+    for (const auto &sp : *Verilated::scopeNameMap()) {
+        std::string s = sp.first;
+        if (s.compare(0, 4, "TOP.") == 0) s = s.substr(4);
+        if (s != scope || !sp.second->varsp()) continue;
+        for (const auto &vp : *sp.second->varsp())
+            if (vp.first == name) {
+                if (bytes) *bytes = vp.second.totalSize();
+                return vp.second.datap();
+            }
+    }
+    return nullptr;
+}

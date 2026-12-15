@@ -15,7 +15,7 @@ OWN_SRC = randombytes.c
 # Instrumenting these tiny helpers (inlined into the NTT and sampling loops) would cost more
 # than the work they do; their cycles are charged to their callers instead.
 PROF_FLAGS = -finstrument-functions \
-	-finstrument-functions-exclude-function-list=montgomery_reduce,barrett_reduce,fqmul,load32_littleendian,load24_littleendian,load64,store64,csubq,caddq,reduce32,freeze,power2round,decompose,make_hint,use_hint,rej_uniform,rej_eta
+	-finstrument-functions-exclude-function-list=ise_kc_wr,ise_kc_perm,ise_kc_rd,ise_ntt_bf,ise_powmod,ise_brv,nttise_,montgomery_reduce,barrett_reduce,fqmul,load32_littleendian,load24_littleendian,load64,store64,csubq,caddq,reduce32,freeze,power2round,decompose,make_hint,use_hint,rej_uniform,rej_eta
 
 SETS = mlkem512 mlkem768 mlkem1024 mldsa44 mldsa65 mldsa87
 all: $(addprefix $(OUT)/,$(SETS) $(addsuffix _prof,$(SETS)))
@@ -41,7 +41,69 @@ $(eval $(call dsa,mldsa44,2))
 $(eval $(call dsa,mldsa65,3))
 $(eval $(call dsa,mldsa87,5))
 
-$(OUT):
+# ISE builds (beads fpga-q3u): Keccak-f[1600] and the NTT butterflies on the custom
+# instructions in ise.h. The reference files are not edited: the build makes copies with the
+# replaced functions renamed out of the way, and fails if a rename did not apply.
+#   <set>_ise      real instructions; RISC-V only, runs on the patched gem5
+#   <set>_ise_emu  same code with the instructions emulated in C, for a native ACVP check
+GEN = $(OUT)/gen
+KEM_ISE_SRC = $(filter-out $(KYBER)/fips202.c $(KYBER)/ntt.c,$(KEM_SRC)) $(GEN)/kem_fips202.c $(GEN)/kem_ntt.c ise_ntt_kem.c
+DSA_ISE_SRC = $(filter-out $(DILITHIUM)/fips202.c $(DILITHIUM)/ntt.c,$(DSA_SRC)) $(GEN)/dsa_fips202.c $(GEN)/dsa_ntt.c ise_ntt_dsa.c
+KECCAK_SED = 's/^static void KeccakF1600_StatePermute(uint64_t state\[25\])$$/\#include "ise_keccak.h"\n__attribute__((unused)) static void KeccakF1600_StatePermute_sw(uint64_t state[25])/'
+
+$(GEN)/kem_fips202.c: $(KYBER)/fips202.c | $(GEN)
+	sed $(KECCAK_SED) $< > $@ && grep -q 'StatePermute_sw' $@
+$(GEN)/dsa_fips202.c: $(DILITHIUM)/fips202.c | $(GEN)
+	sed $(KECCAK_SED) $< > $@ && grep -q 'StatePermute_sw' $@
+$(GEN)/kem_ntt.c: $(KYBER)/ntt.c | $(GEN)
+	sed -e 's/^void ntt(int16_t r\[256\]) {$$/void ntt_sw(int16_t r[256]) {/' -e 's/^void invntt(int16_t r\[256\]) {$$/void invntt_sw(int16_t r[256]) {/' $< > $@
+	test $$(grep -c '^void \(ntt\|invntt\)_sw(' $@) = 2
+$(GEN)/dsa_ntt.c: $(DILITHIUM)/ntt.c | $(GEN)
+	sed -e 's/^void ntt(int32_t a\[N\]) {$$/void ntt_sw(int32_t a[N]) {/' -e 's/^void invntt_tomont(int32_t a\[N\]) {$$/void invntt_tomont_sw(int32_t a[N]) {/' $< > $@
+	test $$(grep -c '^void \(ntt\|invntt_tomont\)_sw(' $@) = 2
+
+define kem_ise
+$(OUT)/$(1)_ise$(3): pqc_main.c $(OWN_SRC) $(KEM_ISE_SRC) ise.h ise_keccak.h $(VEC)/vectors_$(1).h | $(OUT)
+	$(CC) $(CFLAGS) -I$(KYBER) $(4) -DPQC_KEM -DKYBER_K=$(2) -DPQC_VECTORS='"vectors_$(1).h"' -o $$@ pqc_main.c $(OWN_SRC) $(KEM_ISE_SRC) $(LDFLAGS)
+endef
+define dsa_ise
+$(OUT)/$(1)_ise$(3): pqc_main.c $(OWN_SRC) $(DSA_ISE_SRC) ise.h ise_keccak.h $(VEC)/vectors_$(1).h | $(OUT)
+	$(CC) $(CFLAGS) -I$(DILITHIUM) $(4) -DPQC_DSA -DDILITHIUM_MODE=$(2) -DPQC_VECTORS='"vectors_$(1).h"' -o $$@ pqc_main.c $(OWN_SRC) $(DSA_ISE_SRC) $(LDFLAGS)
+endef
+$(eval $(call kem_ise,mlkem512,2,,))
+$(eval $(call kem_ise,mlkem768,3,,))
+$(eval $(call kem_ise,mlkem1024,4,,))
+$(eval $(call dsa_ise,mldsa44,2,,))
+$(eval $(call dsa_ise,mldsa65,3,,))
+$(eval $(call dsa_ise,mldsa87,5,,))
+$(eval $(call kem_ise,mlkem512,2,_emu,-DPQC_ISE_EMU))
+$(eval $(call kem_ise,mlkem768,3,_emu,-DPQC_ISE_EMU))
+$(eval $(call kem_ise,mlkem1024,4,_emu,-DPQC_ISE_EMU))
+$(eval $(call dsa_ise,mldsa44,2,_emu,-DPQC_ISE_EMU))
+$(eval $(call dsa_ise,mldsa65,3,_emu,-DPQC_ISE_EMU))
+$(eval $(call dsa_ise,mldsa87,5,_emu,-DPQC_ISE_EMU))
+
+define kem_ise_prof
+$(OUT)/$(1)_ise_prof: pqc_main.c profile.c $(OWN_SRC) $(KEM_ISE_SRC) ise.h ise_keccak.h $(VEC)/vectors_$(1).h | $(OUT)
+	$(CC) $(CFLAGS) -I$(KYBER) -DPQC_KEM -DKYBER_K=$(2) -DPQC_VECTORS='"vectors_$(1).h"' -DPQC_PROFILE -c -o $(OUT)/$(1)_ise_main.o pqc_main.c
+	$(CC) $(CFLAGS) -I$(KYBER) -DKYBER_K=$(2) $(PROF_FLAGS) -o $$@ $(OUT)/$(1)_ise_main.o profile.c $(OWN_SRC) $(KEM_ISE_SRC) $(LDFLAGS)
+endef
+define dsa_ise_prof
+$(OUT)/$(1)_ise_prof: pqc_main.c profile.c $(OWN_SRC) $(DSA_ISE_SRC) ise.h ise_keccak.h $(VEC)/vectors_$(1).h | $(OUT)
+	$(CC) $(CFLAGS) -I$(DILITHIUM) -DPQC_DSA -DDILITHIUM_MODE=$(2) -DPQC_VECTORS='"vectors_$(1).h"' -DPQC_PROFILE -c -o $(OUT)/$(1)_ise_main.o pqc_main.c
+	$(CC) $(CFLAGS) -I$(DILITHIUM) -DDILITHIUM_MODE=$(2) $(PROF_FLAGS) -o $$@ $(OUT)/$(1)_ise_main.o profile.c $(OWN_SRC) $(DSA_ISE_SRC) $(LDFLAGS)
+endef
+$(eval $(call kem_ise_prof,mlkem512,2))
+$(eval $(call kem_ise_prof,mlkem768,3))
+$(eval $(call kem_ise_prof,mlkem1024,4))
+$(eval $(call dsa_ise_prof,mldsa44,2))
+$(eval $(call dsa_ise_prof,mldsa65,3))
+$(eval $(call dsa_ise_prof,mldsa87,5))
+
+ise: $(addprefix $(OUT)/,$(addsuffix _ise,$(SETS)) $(addsuffix _ise_prof,$(SETS)))
+ise_emu: $(addprefix $(OUT)/,$(addsuffix _ise_emu,$(SETS)))
+
+$(OUT) $(GEN):
 	mkdir -p $@
 
-.PHONY: all
+.PHONY: all ise ise_emu

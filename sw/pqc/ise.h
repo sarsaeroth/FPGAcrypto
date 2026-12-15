@@ -1,0 +1,127 @@
+/* The FPGAcrypto PQC instruction-set extension (beads fpga-q3u), as seen from C.
+ *
+ * custom-0 opcode, R-type. The semantics, and the gem5 model of them, are in
+ * gem5/src/arch/riscv/pqc_ise.hh (patches/gem5-pqc-ise.patch); the hardware is
+ * designs/keccak.v and designs/ntt_bf.v.
+ *
+ *   kc.wr  rs1, rs2    funct3 0, funct7 0   Keccak unit lane[rs1] = rs2
+ *   kc.perm            funct3 0, funct7 1   Keccak-f[1600] on the unit's 25 lanes
+ *   kc.rd  rd, rs1     funct3 0, funct7 2   rd = lane[rs1]
+ *   ntt.bf rd, rs1, rs2 funct3 1, funct7 m  one butterfly: rs1 = a | b << 32, rs2 = zeta,
+ *                                           rd = a' | b' << 32, all canonical in [0, q).
+ *                                           m bit 0: 0 Cooley-Tukey (a + zeta b, a - zeta b),
+ *                                           1 Gentleman-Sande (a + b, (a - b) zeta);
+ *                                           m bit 1: 0 q = 3329, 1 q = 8380417.
+ *
+ * With -DPQC_ISE_EMU the same operations are plain C, so the conversion code around them
+ * can be checked natively against ACVP before running on gem5.
+ */
+#ifndef PQC_ISE_H
+#define PQC_ISE_H
+
+#include <stdint.h>
+
+#ifdef PQC_ISE_EMU
+#include <stdio.h>
+#include <stdlib.h>
+
+extern uint64_t ise_emu_lanes[25];
+void ise_emu_permute(uint64_t lanes[25]);
+
+static inline void ise_kc_wr(uint64_t i, uint64_t v) { ise_emu_lanes[i] = v; }
+static inline void ise_kc_perm(void) { ise_emu_permute(ise_emu_lanes); }
+static inline uint64_t ise_kc_rd(uint64_t i) { return ise_emu_lanes[i]; }
+
+static inline uint64_t ise_ntt_bf(unsigned m, uint64_t x, uint64_t zeta) {
+    const uint64_t q = (m & 2) ? 8380417 : 3329;
+    const uint64_t a = x & 0xffffffffu, b = x >> 32;
+    uint64_t a2, b2;
+    if (a >= q || b >= q || zeta >= q) {
+        fprintf(stderr, "ntt.bf: operand not in [0, q): a=%llu b=%llu zeta=%llu q=%llu\n",
+                (unsigned long long)a, (unsigned long long)b, (unsigned long long)zeta,
+                (unsigned long long)q);
+        abort();
+    }
+    if (m & 1) {
+        a2 = (a + b) % q;
+        b2 = (a + q - b) % q * zeta % q;
+    } else {
+        const uint64_t t = b * zeta % q;
+        a2 = (a + t) % q;
+        b2 = (a + q - t) % q;
+    }
+    return a2 | b2 << 32;
+}
+#define ISE_NTT_BF(m, x, z) ise_ntt_bf((m), (x), (z))
+#define ISE_NTT_BF8(m, x, z) \
+    do { for (unsigned ise_u_ = 0; ise_u_ < 8; ise_u_++) (x)[ise_u_] = ise_ntt_bf((m), (x)[ise_u_], (z)[ise_u_]); } while (0)
+
+#else /* real instructions */
+
+/* volatile + "memory": the Keccak unit's state is invisible to the compiler, so these
+ * must stay in program order relative to each other. */
+static inline void ise_kc_wr(uint64_t i, uint64_t v) {
+    __asm__ volatile(".insn r CUSTOM_0, 0, 0, x0, %0, %1" : : "r"(i), "r"(v) : "memory");
+}
+static inline void ise_kc_perm(void) {
+    __asm__ volatile(".insn r CUSTOM_0, 0, 1, x0, x0, x0" : : : "memory");
+}
+static inline uint64_t ise_kc_rd(uint64_t i) {
+    uint64_t v;
+    __asm__ volatile(".insn r CUSTOM_0, 0, 2, %0, %1, x0" : "=r"(v) : "r"(i) : "memory");
+    return v;
+}
+/* ntt.bf is a pure function of its registers, so the compiler may schedule it freely. */
+#define ISE_NTT_BF(m, x, z) ({                                                    \
+    uint64_t ise_r_;                                                              \
+    __asm__(".insn r CUSTOM_0, 1, %3, %0, %1, %2" : "=r"(ise_r_) : "r"(x), "r"(z), "i"(m)); \
+    ise_r_; })
+/* Eight butterflies in place on x[0..7] with roots z[0..7], from one asm statement so they
+ * issue back to back: the compiler would otherwise store each result as soon as it is
+ * produced, and on an in-order core that store waits out the unit's whole latency. */
+#define ISE_NTT_BF8(m, x, z)                                                      \
+    __asm__(                                                                      \
+        ".insn r CUSTOM_0, 1, %16, %0, %0, %8\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %1, %1, %9\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %2, %2, %10\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %3, %3, %11\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %4, %4, %12\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %5, %5, %13\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %6, %6, %14\n\t"  \
+        ".insn r CUSTOM_0, 1, %16, %7, %7, %15\n\t"  \
+        : "+r"((x)[0]), "+r"((x)[1]), "+r"((x)[2]), "+r"((x)[3]),                 \
+          "+r"((x)[4]), "+r"((x)[5]), "+r"((x)[6]), "+r"((x)[7])                  \
+        : "r"((z)[0]), "r"((z)[1]), "r"((z)[2]), "r"((z)[3]),                     \
+          "r"((z)[4]), "r"((z)[5]), "r"((z)[6]), "r"((z)[7]), "i"(m))
+
+#endif
+
+/* Butterflies issued together (ISE_NTT_BF8). The unit is pipelined, so on an in-order
+ * core a batch costs about 7 * issue interval + latency instead of 8 * latency. */
+#define ISE_NTT_BATCH 8
+
+#define ISE_NTT_KEM_CT 0
+#define ISE_NTT_KEM_GS 1
+#define ISE_NTT_DSA_CT 2
+#define ISE_NTT_DSA_GS 3
+
+/* Root-of-unity tables for the butterfly: canonical zeta^brv(k) mod q, without the
+ * reference code's Montgomery factor. Computed here from the primitive root rather
+ * than converted from the reference tables. */
+static inline uint32_t ise_powmod(uint64_t b, unsigned e, uint64_t q) {
+    uint64_t r = 1;
+    b %= q;
+    while (e) {
+        if (e & 1) r = r * b % q;
+        b = b * b % q;
+        e >>= 1;
+    }
+    return (uint32_t)r;
+}
+static inline unsigned ise_brv(unsigned k, unsigned bits) {
+    unsigned r = 0;
+    for (unsigned i = 0; i < bits; i++) r |= ((k >> i) & 1) << (bits - 1 - i);
+    return r;
+}
+
+#endif

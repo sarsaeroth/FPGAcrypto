@@ -29,7 +29,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla pqc pqc_vectors pqc_rv64 pqc_gem5 all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 
@@ -153,15 +153,24 @@ pqc_vectors:
 	bash scripts/fetch_acvp.sh build/pqc/acvp
 	python3 -I scripts/gen_pqc_vectors.py build/pqc/acvp build/pqc/vectors
 
-# Native build: quick correctness check on the host
+# Native build: quick correctness check on the host, of the reference code and of the ISE
+# code with its custom instructions emulated in C (a wrong NTT can make ML-DSA signing loop
+# forever in rejection sampling, hence the timeout)
 pqc: pqc_vectors
-	$(MAKE) -C sw/pqc OUT=../../build/pqc/host
+	$(MAKE) -C sw/pqc all ise_emu OUT=../../build/pqc/host
 	@for s in $(PQC_SETS); do ./build/pqc/host/$$s kat || exit 1; done
+	@for s in $(PQC_SETS); do timeout 300 ./build/pqc/host/$${s}_ise_emu kat || exit 1; done
 
-# Static RV64GC build (dockcross toolchain), checked under qemu-riscv64; these are the gem5 binaries
+# Static RV64GC build (dockcross toolchain), checked under qemu-riscv64; these are the gem5 binaries.
+# The *_ise binaries use the custom instructions, so only the patched gem5 runs them (pqc_ise_gem5).
 pqc_rv64: pqc_vectors
-	$(RISCV_DOCKER) -c 'make -C sw/pqc CC=$$CC OUT=../../build/pqc/rv64 LDFLAGS=-static'
+	$(RISCV_DOCKER) -c 'make -C sw/pqc all ise CC=$$CC OUT=../../build/pqc/rv64 LDFLAGS=-static'
 	@for s in $(PQC_SETS); do qemu-riscv64 ./build/pqc/rv64/$$s kat || exit 1; done
+
+# Apply the PQC instruction-set extension to the gem5 submodule (idempotent); rebuild gem5 after
+gem5_patch:
+	@if git -C gem5 apply -R --check ../patches/gem5-pqc-ise.patch 2>/dev/null; then echo "gem5 patch already applied"; \
+	else git -C gem5 apply ../patches/gem5-pqc-ise.patch && echo "gem5 patched; now rebuild build/RISCV/gem5.opt"; fi
 
 # Cycle counts and per-function profile on gem5 RISC-V; writes results/pqc_baseline_gem5.md
 PQC_CPU ?= minor
@@ -172,6 +181,11 @@ pqc_gem5: pqc_rv64
 	$(RISCV_DOCKER) -c 'for s in $(PQC_SETS); do $${CROSS_TRIPLE}-nm build/pqc/rv64/$${s}_prof > build/pqc/rv64/$${s}_prof.nm; done'
 	GEM5="$(GEM5_RISCV)" NM=cat NM_SUFFIX=.nm bash scripts/run_pqc_gem5.sh $(PQC_CPU)
 
+# ACVP check and cycle counts of the ISE binaries on the patched gem5 (make gem5_patch, then
+# rebuild gem5), with unit latencies from results/hw_latency.json; writes results/pqc_ise_gem5.md
+pqc_ise_gem5: pqc_rv64
+	$(RISCV_DOCKER) -c 'for s in $(PQC_SETS); do for v in $${s}_prof $${s}_ise_prof; do $${CROSS_TRIPLE}-nm build/pqc/rv64/$$v > build/pqc/rv64/$$v.nm; done; done'
+	GEM5="$(GEM5_RISCV)" NM=cat NM_SUFFIX=.nm bash scripts/run_pqc_ise_gem5.sh
 # Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
 synth: $(SYNTH_TARGETS)
 

@@ -9,8 +9,17 @@ simulated core cycles for exactly the code it brackets.
 
 The default CPU is MinorCPU (in-order, pipelined): the class of core a RISC-V ISE would
 most plausibly extend. TimingSimpleCPU is one instruction per cycle plus memory stalls.
+
+--ise same|own runs a binary built for the PQC instruction-set extension (sw/pqc/ise.h,
+beads fpga-q3u) on gem5 patched with patches/gem5-pqc-ise.patch. The Keccak and NTT units
+become MinorCPU functional units whose latency and issue interval come from
+results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-ntt picks
+the NTT core (ntt_mlkem or ntt_mldsa). Only MinorCPU is allowed: the simple CPUs ignore
+functional-unit latency, and O3 would execute the Keccak unit's hidden-state instructions
+out of order.
 """
 import argparse
+import json
 
 from gem5.components.boards.simple_board import SimpleBoard
 from gem5.components.cachehierarchies.classic.private_l1_private_l2_cache_hierarchy import (
@@ -28,9 +37,18 @@ CPUS = {"minor": CPUTypes.MINOR, "timing": CPUTypes.TIMING, "o3": CPUTypes.O3}
 parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", choices=sorted(CPUS), default="minor")
 parser.add_argument("--clock", default="1GHz")
+parser.add_argument("--ise", choices=["none", "same", "own"], default="none")
+parser.add_argument("--ise-ntt", choices=["ntt_mlkem", "ntt_mldsa"])
+parser.add_argument("--hw-latency", default="results/hw_latency.json")
 parser.add_argument("binary")
 parser.add_argument("args", nargs=argparse.REMAINDER)
 args = parser.parse_args()
+
+if args.ise != "none":
+    if args.cpu != "minor":
+        parser.error("--ise needs --cpu minor")
+    if not args.ise_ntt:
+        parser.error("--ise needs --ise-ntt")
 
 board = SimpleBoard(
     clk_freq=args.clock,
@@ -43,4 +61,35 @@ board.set_se_binary_workload(BinaryResource(local_path=args.binary), arguments=a
 for core in board.get_processor().get_cores():
     for process in core.core.workload:
         process.release = "6.8.0"
+if args.ise != "none":
+    from m5.objects import MinorFU, MinorFUPool
+    from m5.objects.BaseMinorCPU import (
+        MinorDefaultFloatSimdFU,
+        MinorDefaultIntDivFU,
+        MinorDefaultIntFU,
+        MinorDefaultIntMulFU,
+        MinorDefaultMemFU,
+        MinorDefaultMiscFU,
+        MinorDefaultPredFU,
+        minorMakeOpClassSet,
+    )
+
+    from m5.util.convert import toFrequency
+
+    with open(args.hw_latency) as f:
+        hw = json.load(f)
+    # The own-clock numbers are CPU cycles at the clock synth_report.py was given.
+    if abs(toFrequency(args.clock) - hw["cpu_mhz"] * 1e6) > 1:
+        parser.error(f"{args.hw_latency} is for a {hw['cpu_mhz']} MHz CPU, not {args.clock}")
+    units = []
+    for op_class, core in (("PqcKeccak", "keccak"), ("PqcNtt", args.ise_ntt)):
+        t = hw["units"][core][args.ise + "_clock"]
+        units.append(MinorFU(opClasses=minorMakeOpClassSet([op_class]), opLat=t["latency"], issueLat=t["issue"]))
+        print(f"ISE {op_class} <- {core} ({args.ise} clock): latency {t['latency']}, issue {t['issue']}")
+    for core in board.get_processor().get_cores():
+        # MinorDefaultFUPool's units, plus the two accelerators
+        core.core.executeFuncUnits = MinorFUPool(funcUnits=[
+            MinorDefaultIntFU(), MinorDefaultIntFU(), MinorDefaultIntMulFU(), MinorDefaultIntDivFU(),
+            MinorDefaultFloatSimdFU(), MinorDefaultPredFU(), MinorDefaultMemFU(), MinorDefaultMiscFU(),
+        ] + units)
 Simulator(board=board).run()

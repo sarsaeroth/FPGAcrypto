@@ -1,0 +1,227 @@
+diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
+index 5252e9d..fde3240 100644
+--- a/src/arch/riscv/isa/decoder.isa
++++ b/src/arch/riscv/isa/decoder.isa
+@@ -1333,6 +1333,65 @@ decode QUADRANT default Unknown::unknown() {
+             }
+         }
+ 
++        // custom-0: FPGAcrypto PQC extension (src/arch/riscv/pqc_ise.hh, beads fpga-q3u)
++        0x02: decode FUNCT3 {
++            0x0: decode FUNCT7 {
++                format ROp {
++                    // kc.wr rs1, rs2: Keccak lane[rs1] = rs2
++                    0x0: kc_wr({{
++                        if (Rs1 >= 25)
++                            return std::make_shared<IllegalInstFault>(
++                                "kc.wr lane index >= 25", machInst);
++                        pqc_ise::keccakLanes[Rs1] = Rs2;
++                    }});
++                    // kc.perm: Keccak-f[1600] on the unit's state
++                    0x1: kc_perm({{
++                        pqc_ise::keccakF1600();
++                    }}, PqcKeccakOp);
++                    // kc.rd rd, rs1: rd = Keccak lane[rs1]
++                    0x2: kc_rd({{
++                        if (Rs1 >= 25)
++                            return std::make_shared<IllegalInstFault>(
++                                "kc.rd lane index >= 25", machInst);
++                        Rd = pqc_ise::keccakLanes[Rs1];
++                    }});
++                }
++            }
++            // ntt.bf rd, rs1, rs2: funct7 bit 0 = inverse (GS) mode, bit 1 = ML-DSA modulus
++            0x1: decode FUNCT7 {
++                format ROp {
++                    0x0: ntt_bf_ct_kem({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 0, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                    0x1: ntt_bf_gs_kem({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 1, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                    0x2: ntt_bf_ct_dsa({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 2, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                    0x3: ntt_bf_gs_dsa({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 3, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                }
++            }
++        }
++
+         0x03: decode FUNCT3 {
+             format FenceOp {
+                 0x0: fence({{
+diff --git a/src/arch/riscv/isa/includes.isa b/src/arch/riscv/isa/includes.isa
+index b4be0e4..feefeb3 100644
+--- a/src/arch/riscv/isa/includes.isa
++++ b/src/arch/riscv/isa/includes.isa
+@@ -93,6 +93,7 @@ using namespace RiscvISA;
+ }};
+ 
+ output exec {{
++#include "arch/riscv/pqc_ise.hh"
+ #include <cfenv>
+ #include <cmath>
+ #include <string>
+diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
+new file mode 100644
+index 0000000..ce27d75
+--- /dev/null
++++ b/src/arch/riscv/pqc_ise.hh
+@@ -0,0 +1,113 @@
++/*
++ * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
++ * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
++ * the custom-0 instructions in decoder.isa. Their timing is not here: each instruction
++ * has its own op class (PqcKeccak, PqcNtt), and the CPU config gives those op classes
++ * the latency and issue interval measured on the RTL (results/hw_latency.json).
++ *
++ * The Keccak unit's 25-lane state lives here, outside the register file, as the RTL's
++ * state register does. That is correct only for one hardware thread on a CPU that
++ * executes in program order at commit (MinorCPU, or the simple CPUs); configs/riscv_se.py
++ * refuses to run the extension on anything else.
++ */
++
++#ifndef __ARCH_RISCV_PQC_ISE_HH__
++#define __ARCH_RISCV_PQC_ISE_HH__
++
++#include <cstdint>
++
++namespace gem5
++{
++
++namespace RiscvISA
++{
++
++namespace pqc_ise
++{
++
++inline uint64_t keccakLanes[25];
++
++inline uint64_t
++rotl64(uint64_t x, unsigned n)
++{
++    return n == 0 ? x : (x << n) | (x >> (64 - n));
++}
++
++// Keccak-f[1600] as specified in FIPS 202, section 3. Lane (x, y) is keccakLanes[x + 5 * y].
++inline void
++keccakF1600()
++{
++    static const uint64_t rc[24] = {
++        0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL,
++        0x8000000080008000ULL, 0x000000000000808bULL, 0x0000000080000001ULL,
++        0x8000000080008081ULL, 0x8000000000008009ULL, 0x000000000000008aULL,
++        0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
++        0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL,
++        0x8000000000008003ULL, 0x8000000000008002ULL, 0x8000000000000080ULL,
++        0x000000000000800aULL, 0x800000008000000aULL, 0x8000000080008081ULL,
++        0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
++    };
++    // rho offsets r[x + 5 * y]
++    static const unsigned rho[25] = {
++        0, 1, 62, 28, 27,
++        36, 44, 6, 55, 20,
++        3, 10, 43, 25, 39,
++        41, 45, 15, 21, 8,
++        18, 2, 61, 56, 14,
++    };
++    uint64_t *a = keccakLanes;
++    for (int round = 0; round < 24; round++) {
++        uint64_t c[5], d[5], b[25];
++        for (int x = 0; x < 5; x++)
++            c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
++        for (int x = 0; x < 5; x++)
++            d[x] = c[(x + 4) % 5] ^ rotl64(c[(x + 1) % 5], 1);
++        for (int i = 0; i < 25; i++)
++            a[i] ^= d[i % 5];
++        // rho and pi: B[y, 2x + 3y] = rot(A[x, y], r[x, y])
++        for (int x = 0; x < 5; x++)
++            for (int y = 0; y < 5; y++)
++                b[y + 5 * ((2 * x + 3 * y) % 5)] = rotl64(a[x + 5 * y], rho[x + 5 * y]);
++        // chi
++        for (int y = 0; y < 5; y++)
++            for (int x = 0; x < 5; x++)
++                a[x + 5 * y] = b[x + 5 * y] ^ (~b[(x + 1) % 5 + 5 * y] & b[(x + 2) % 5 + 5 * y]);
++        // iota
++        a[0] ^= rc[round];
++    }
++}
++
++// One butterfly of designs/ntt_bf.v. rs1 packs a (bits 31:0) and b (bits 63:32);
++// the result packs a' and b' the same way. funct7 bit 0 selects the mode
++// (0: Cooley-Tukey a' = a + zeta*b, b' = a - zeta*b; 1: Gentleman-Sande a' = a + b,
++// b' = (a - b)*zeta), bit 1 the modulus (0: 3329, 1: 8380417). Like the RTL, the unit
++// is defined only for canonical inputs in [0, q); returns false for anything else so
++// the instruction can fault instead of hiding a software bug.
++inline bool
++nttButterfly(uint64_t rs1, uint64_t zeta, unsigned funct7, uint64_t &rd)
++{
++    const uint64_t q = (funct7 & 2) ? 8380417 : 3329;
++    const uint64_t a = rs1 & 0xffffffffULL;
++    const uint64_t b = rs1 >> 32;
++    if (a >= q || b >= q || zeta >= q)
++        return false;
++    uint64_t a2, b2;
++    if (funct7 & 1) {
++        a2 = (a + b) % q;
++        b2 = ((a + q - b) % q) * zeta % q;
++    } else {
++        const uint64_t t = b * zeta % q;
++        a2 = (a + t) % q;
++        b2 = (a + q - t) % q;
++    }
++    rd = a2 | (b2 << 32);
++    return true;
++}
++
++} // namespace pqc_ise
++
++} // namespace RiscvISA
++
++} // namespace gem5
++
++#endif // __ARCH_RISCV_PQC_ISE_HH__
+diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
+index 704b3b3..8da405d 100644
+--- a/src/cpu/FuncUnit.py
++++ b/src/cpu/FuncUnit.py
+@@ -95,6 +95,8 @@ class OpClass(Enum):
+         "SimdSm3",
+         "SimdSm4e",
+         "SimdCrc",
++        "PqcKeccak",
++        "PqcNtt",
+         "SimdPredAlu",
+         "SimdDotProd",
+         "Matrix",
+diff --git a/src/cpu/op_class.hh b/src/cpu/op_class.hh
+index 0613e55..6dca3f8 100644
+--- a/src/cpu/op_class.hh
++++ b/src/cpu/op_class.hh
+@@ -105,6 +105,8 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
+ static const OpClass SimdSm3Op = enums::SimdSm3;
+ static const OpClass SimdSm4eOp = enums::SimdSm4e;
+ static const OpClass SimdCrcOp = enums::SimdCrc;
++static const OpClass PqcKeccakOp = enums::PqcKeccak;
++static const OpClass PqcNttOp = enums::PqcNtt;
+ static const OpClass SimdPredAluOp = enums::SimdPredAlu;
+ static const OpClass MatrixOp = enums::Matrix;
+ static const OpClass MatrixMovOp = enums::MatrixMov;

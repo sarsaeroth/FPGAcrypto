@@ -36,6 +36,15 @@ timing. CPRE 5810 (Iowa State) term project.
 - `third_party/kyber`, `third_party/dilithium`: pq-crystals reference ML-KEM / ML-DSA (submodules).
   `sw/pqc/` is the harness around them (ACVP checks, rdcycle timing, `-finstrument-functions` profiler).
   Do not edit the submodules; the harness replaces only `randombytes()`.
+- PQC instruction-set extension (`fpga-q3u`): `sw/pqc/ise.h` (custom-0 encodings: `kc.wr`/`kc.perm`/`kc.rd`
+  for a Keccak unit with hidden 25-lane state, `ntt.bf` for one butterfly on canonical packed operands),
+  `ise_ntt_kem.c`/`ise_ntt_dsa.c`, `ise_keccak.h`. The build copies the reference `fips202.c`/`ntt.c` into
+  `build/pqc/*/gen/` with the replaced functions renamed (sed, checked); it never edits the submodules.
+  `<set>_ise_emu` emulates the instructions in C for a native ACVP check (`make pqc`). The gem5 side is
+  `patches/gem5-pqc-ise.patch` (`make gem5_patch`, then rebuild gem5): decoder entries, `pqc_ise.hh`, and
+  op classes `PqcKeccak`/`PqcNtt`, whose latency `configs/riscv_se.py --ise same|own` sets from
+  `results/hw_latency.json`. MinorCPU only: it executes at commit in order, which the hidden Keccak
+  state relies on.
 
 ## Build and test
 
@@ -47,9 +56,11 @@ make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_bli
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
 make aes_vectors     # testbenches/aes_vectors.h (Python cryptography / OpenSSL)
 make rsa_vectors     # testbenches/rsa_vectors.h (Python pow())
-make pqc             # ML-KEM/ML-DSA reference code vs NIST ACVP vectors, native build
+make pqc             # ML-KEM/ML-DSA reference code (and the emulated ISE build) vs NIST ACVP vectors, native
 make pqc_rv64        # same, static RV64GC build (dockcross Docker image) run under qemu-riscv64
 make pqc_gem5        # cycle counts and per-function profile on gem5 RISC-V -> results/pqc_baseline_gem5.md
+make gem5_patch      # apply patches/gem5-pqc-ise.patch to the gem5 submodule (then rebuild gem5)
+make pqc_ise_gem5    # ISE builds: ACVP on gem5 + cycles vs baseline -> results/pqc_ise_gem5.md
 make clean
 ```
 
@@ -114,6 +125,11 @@ make clean
 - Masks (`aes_mask`), fake keys (`aes_hiding`) and `rand_r` (`rsa_blind`) come from the
   testbench. The designs have no RNG. The functional testbenches use fixed constants; `make tvla`
   (`testbenches/tvla_aes.cpp`) draws fresh ones per trace, as a TRNG would.
+- ISE code on MinorCPU (in-order): a result used right after its instruction stalls for the unit's
+  whole latency, and GCC will store each `asm` result immediately. Issue independent operations
+  from one `asm` statement (`ISE_NTT_BF8`) so they go back to back. In `_prof` builds, every helper
+  called per element must be in `PROF_FLAGS`' exclude list, which matches by *substring*: name ISE
+  helpers `nttise_*`/`ise_kc_*` (`ise_mont` would also hide `pointwise_montgomery`).
 - `make tvla` is the side-channel check: fixed-vs-random t-test on per-cycle Hamming distance of
   every internal signal (`--public-flat-rw` builds in `obj_dir_tvla_*`). Each variant has an
   expected result in `TVLA_VARIANTS`; `aes_basic` and fixed-mask `aes_mask` are positive controls

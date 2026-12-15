@@ -57,7 +57,32 @@ make pqc_rv64    # static RV64GC build (dockcross Docker image) + ACVP check und
 make pqc_gem5    # cycles and per-function profile on gem5 RISC-V -> results/pqc_baseline_gem5.md
 ```
 
-On gem5's in-order MinorCPU at 1 GHz (`results/pqc_baseline_gem5.md`), ML-KEM-768 takes about 0.80 / 0.95 / 1.17 million cycles for key generation / encapsulation / decapsulation, and ML-DSA-65 about 2.4 / 7.0 / 2.5 million for key generation / signing / verification. Keccak-f[1600] and the NTT with its pointwise multiplication account for 84-88% of the cycles in every operation. Keccak alone is 29-46% of ML-KEM and 54-67% of ML-DSA key generation and verification. One Keccak-f[1600] permutation costs about 7,700 cycles in software, against 24 cycles for `designs/keccak.v`. One ML-KEM NTT costs about 25,600 cycles, against 896 butterflies at one per cycle for `designs/ntt_bf.v`. Those comparisons leave out moving data between the CPU and an accelerator, which the custom-instruction model (beads `fpga-q3u`) has to add.
+On gem5's in-order MinorCPU at 1 GHz (`results/pqc_baseline_gem5.md`), ML-KEM-768 takes about 0.80 / 0.95 / 1.17 million cycles for key generation / encapsulation / decapsulation, and ML-DSA-65 about 2.4 / 7.0 / 2.5 million for key generation / signing / verification. Keccak-f[1600] and the NTT with its pointwise multiplication account for 84-88% of the cycles in every operation. Keccak alone is 29-46% of ML-KEM and 54-67% of ML-DSA key generation and verification. One Keccak-f[1600] permutation costs about 7,700 cycles in software, against 24 cycles for `designs/keccak.v`. One ML-KEM NTT costs about 25,600 cycles, against 896 butterflies at one per cycle for `designs/ntt_bf.v`. Those comparisons leave out moving data between the CPU and an accelerator, which the custom-instruction model below adds.
+
+### Custom instructions
+`sw/pqc/ise.h` defines a small RISC-V instruction-set extension (custom-0 opcode) for the two hot kernels, modelled on the RTL cores:
+
+- `kc.wr` / `kc.perm` / `kc.rd`: a Keccak-f[1600] unit holding its own 25-lane state (`designs/keccak.v`). Software writes the lanes, permutes, and reads them back.
+- `ntt.bf`: one NTT butterfly on two packed coefficients (`designs/ntt_bf.v`), forward or inverse, for either modulus. Like the RTL, it takes only canonical inputs in [0, q), and gem5 raises an illegal-instruction fault for anything else.
+
+The reference code is not edited. The build makes copies of `fips202.c` and `ntt.c` with the permutation and the NTTs renamed out of the way, and `sw/pqc/ise_ntt_*.c` supplies NTTs that issue butterflies eight at a time. gem5 gets the instructions from `patches/gem5-pqc-ise.patch`. Their latency and issue interval come from `results/hw_latency.json` (see Timing method), so gem5 never times RTL. Every build passes the NIST ACVP vectors on gem5. A C emulation of the instructions also passes them natively, and breaking a root of unity, a Keccak lane or the input reduction makes those checks fail.
+
+```bash
+make gem5_patch      # then rebuild gem5 (see Running)
+make pqc_ise_gem5    # -> results/pqc_ise_gem5.md
+```
+
+Results on the same MinorCPU (`results/pqc_ise_gem5.md`):
+
+- **End to end.** With the units at the CPU clock, ML-KEM gets 1.9-2.2x faster and ML-DSA 2.1-3.1x. At their ECP5 f_max the gains are 1.4-1.7x and 1.2-2.3x.
+- **Keccak.** A permutation drops from about 7,700 cycles to about 340, including moving the 25 lanes in and out, or 520-620 with the unit at its own clock.
+- **NTT.** It does much worse. An ML-KEM NTT drops from 25,600 cycles to 10,900 at the CPU clock, and at the ECP5 clock it is *slower* than software (28,000; ML-DSA 35,900 against 27,600).
+  - The butterfly unit is not the limit. Packing, unpacking, loads and stores cost about 10 cycles per butterfly against the unit's 1.
+  - At the ECP5 clock, the unit's 15-19 CPU-cycle issue interval comes on top of that, because an in-order core cannot overlap one batch's stores with the next batch's issue.
+  - The canonical-input interface also costs a reduction pass before every transform.
+  - An NTT accelerator worth having needs a polynomial-level interface with its own coefficient memory, as the Keccak unit has its own state (beads `fpga-6n1.3`).
+
+The model has limits. The Keccak unit's state lives outside the register file, which is correct only on a CPU that executes in order at commit, so `configs/riscv_se.py` allows the extension only with MinorCPU. Clock-domain crossing for the own-clock model is not charged.
 
 ## Timing method
 Hardware timing and system timing are measured separately and never mixed:

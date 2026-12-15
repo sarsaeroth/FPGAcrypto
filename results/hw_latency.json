@@ -127,6 +127,78 @@
         "io": 15
       }
     },
+    "ntt_poly2_mldsa": {
+      "fmax_mhz": 50.29,
+      "cycles_min": 561,
+      "cycles_max": 561,
+      "issue_interval": 561,
+      "ns_min": 11156.0,
+      "ns_max": 11156.0,
+      "same_clock": {
+        "latency": 561,
+        "issue": 561,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 11157,
+        "issue": 11157,
+        "io": 20
+      }
+    },
+    "ntt_poly2_mlkem": {
+      "fmax_mhz": 70.79,
+      "cycles_min": 491,
+      "cycles_max": 491,
+      "issue_interval": 491,
+      "ns_min": 6936.4,
+      "ns_max": 6936.4,
+      "same_clock": {
+        "latency": 491,
+        "issue": 491,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 6937,
+        "issue": 6937,
+        "io": 15
+      }
+    },
+    "ntt_poly4_mldsa": {
+      "fmax_mhz": 44.84,
+      "cycles_min": 305,
+      "cycles_max": 305,
+      "issue_interval": 305,
+      "ns_min": 6802.4,
+      "ns_max": 6802.4,
+      "same_clock": {
+        "latency": 305,
+        "issue": 305,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 6803,
+        "issue": 6803,
+        "io": 23
+      }
+    },
+    "ntt_poly4_mlkem": {
+      "fmax_mhz": 65.96,
+      "cycles_min": 267,
+      "cycles_max": 267,
+      "issue_interval": 267,
+      "ns_min": 4047.7,
+      "ns_max": 4047.7,
+      "same_clock": {
+        "latency": 267,
+        "issue": 267,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 4048,
+        "issue": 4048,
+        "io": 16
+      }
+    },
     "ntt_poly_mldsa": {
       "fmax_mhz": 52.61,
       "cycles_min": 1073,

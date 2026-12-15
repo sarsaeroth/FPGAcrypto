@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Run the PQC ISE binaries on the patched gem5 and write results/pqc_ise_gem5.md
-# (beads fpga-q3u, fpga-6n1.3).
+# (beads fpga-q3u, fpga-6n1.3, fpga-6n1.5).
 # Needs build/pqc/rv64/*_ise* (make pqc_rv64), gem5 patched with patches/gem5-pqc-ise.patch and
 # rebuilt, and results/hw_latency.json (make synth_report).
 # Two builds per parameter set, both with Keccak-f[1600] on the Keccak unit:
 #   <set>_ise_bf  NTT on the one-butterfly instruction (ntt.bf)
-#   <set>_ise     NTT on the polynomial-level unit (np.wr / np.ntt / np.rd)
-# For each: the NIST ACVP check on gem5 (the real instruction semantics), then rdcycle timing
-# and a per-function profile under both coupling models, against the baseline from
+#   <set>_ise     NTT on the polynomial-level unit (np.wr / np.ntt / np.rd), timed with the
+#                 unit at 1, 2 and 4 butterflies per cycle (--ise-lanes)
+# For each build the NIST ACVP check on gem5 (the real instruction semantics); for each
+# configuration rdcycle timing and a per-function profile under both coupling models, against the baseline from
 # scripts/run_pqc_gem5.sh (build/pqc/gem5_minor; run here if missing).
 # NM / NM_SUFFIX as in scripts/run_pqc_gem5.sh.
 # Usage: scripts/run_pqc_ise_gem5.sh [iterations]
@@ -20,7 +21,8 @@ base=build/pqc/gem5_minor
 log=build/pqc/gem5_ise
 mkdir -p "$base" "$log" results
 sets="mlkem512 mlkem768 mlkem1024 mldsa44 mldsa65 mldsa87"
-builds="ise_bf ise"
+# configuration: build (binary suffix) and polynomial-unit lanes (beads fpga-6n1.5)
+configs="bf:ise_bf:1 p1:ise:1 p2:ise:2 p4:ise:4"
 models="same own"
 
 run() {  # outdir binary mode gem5-config-args...
@@ -39,7 +41,8 @@ for s in $sets; do
         run "$base/${s}_prof" "build/pqc/rv64/${s}_prof" profile > "$base/${s}_prof.out"
     fi
     $NM "build/pqc/rv64/${s}_prof${NM_SUFFIX:-}" > "$base/${s}_prof.nm"
-    for b in $builds; do
+    for b in ise_bf ise; do
+        # The ACVP check depends on the instruction semantics only, not on the unit's timing
         $NM "build/pqc/rv64/${s}_${b}_prof${NM_SUFFIX:-}" > "$log/${s}_${b}_prof.nm"
         run "$log/${s}_${b}_kat" "build/pqc/rv64/${s}_$b" kat --ise same --ise-set "$set_" > "$log/${s}_${b}_kat.out"
         if ! grep -q 'ACVP.*: PASS' "$log/${s}_${b}_kat.out"; then
@@ -47,9 +50,13 @@ for s in $sets; do
             exit 1
         fi
         echo "$b: $(grep 'ACVP' "$log/${s}_${b}_kat.out")"
+    done
+    for c in $configs; do
+        IFS=: read -r name b lanes <<< "$c"
         for m in $models; do
-            run "$log/${s}_${b}_$m" "build/pqc/rv64/${s}_$b" bench --ise "$m" --ise-set "$set_" > "$log/${s}_${b}_$m.out"
-            run "$log/${s}_${b}_prof_$m" "build/pqc/rv64/${s}_${b}_prof" profile --ise "$m" --ise-set "$set_" > "$log/${s}_${b}_prof_$m.out"
+            args=(--ise "$m" --ise-set "$set_" --ise-lanes "$lanes")
+            run "$log/${s}_${name}_$m" "build/pqc/rv64/${s}_$b" bench "${args[@]}" > "$log/${s}_${name}_$m.out"
+            run "$log/${s}_${name}_prof_$m" "build/pqc/rv64/${s}_${b}_prof" profile "${args[@]}" > "$log/${s}_${name}_prof_$m.out"
         done
     done
 done
@@ -62,49 +69,29 @@ done
     echo "and the NTT on one of two units (sw/pqc/ise.h; gem5 model in patches/gem5-pqc-ise.patch):"
     echo
     echo "- **butterfly**: one butterfly per instruction (ntt.bf, designs/ntt_bf.v), issued eight at a time."
-    echo "- **polynomial**: a unit holding the whole polynomial (designs/ntt_poly.v): load it one"
-    echo "  coefficient pair per instruction (np.wr), transform it with one instruction (np.ntt), read it"
-    echo "  back (np.rd)."
+    echo "- **polynomial, L lanes**: a unit holding the whole polynomial (designs/ntt_poly.v, LANES = 1, 2"
+    echo "  or 4 butterflies per cycle): load it one coefficient pair per instruction (np.wr), transform"
+    echo "  it with one instruction (np.ntt), read it back (np.rd). The software is the same for every"
+    echo "  lane count; only the unit's latency differs."
     echo
     echo "Every build passes the NIST ACVP check on gem5. Cycles are rdcycle, mean of $iters runs."
     echo
     echo "Unit costs come from results/hw_latency.json, that is from the RTL cycle counts and ECP5"
-    echo "f_max (beads fpga-9dd). **same clock**: the units run at the CPU clock (Keccak 24 cycles, butterfly"
-    echo "4 cycles at one per cycle, polynomial NTT 939 / 1073 cycles for ML-KEM / ML-DSA). **own clock**:"
-    echo "the units run at their ECP5 f_max, rounded up to CPU cycles. Each transfer through a unit's host"
-    echo "port (a Keccak lane, a coefficient pair) takes one unit cycle: 1 CPU cycle under same clock,"
-    echo "9 (Keccak) or 15 / 20 (polynomial NTT) under own clock. Software also reduces coefficients to"
-    echo "[0, q) before each NTT and scales after the inverse. Clock-domain crossing is not charged."
+    echo "f_max (beads fpga-9dd). **CPU clock** (same-clock model): the units run at the CPU clock."
+    echo "**ECP5 clock** (own-clock model): each unit runs at its own ECP5 f_max, rounded up to CPU"
+    echo "cycles. Each transfer through a unit's host port (a Keccak lane, a coefficient pair) takes one"
+    echo "unit cycle. Software also reduces coefficients to [0, q) before each NTT and scales after the"
+    echo "inverse. Clock-domain crossing is not charged."
     echo
-    echo "## End to end"
-    echo
-    echo "Cycles, and speedup over the baseline."
-    echo
-    echo "| operation | baseline | butterfly, same clock | butterfly, own clock | polynomial, same clock | polynomial, own clock |"
-    echo "|---|---|---|---|---|---|"
-    for s in $sets; do
-        paste <(grep '^BENCH' "$base/$s.out") \
-              <(grep '^BENCH' "$log/${s}_ise_bf_same.out") <(grep '^BENCH' "$log/${s}_ise_bf_own.out") \
-              <(grep '^BENCH' "$log/${s}_ise_same.out") <(grep '^BENCH' "$log/${s}_ise_own.out") |
-            sed -E 's/BENCH ([a-z0-9]+) ([a-z]+) cycles=([0-9]+)[^\t]*\tBENCH [a-z0-9]+ [a-z]+ cycles=([0-9]+)[^\t]*\tBENCH [a-z0-9]+ [a-z]+ cycles=([0-9]+)[^\t]*\tBENCH [a-z0-9]+ [a-z]+ cycles=([0-9]+)[^\t]*\tBENCH [a-z0-9]+ [a-z]+ cycles=([0-9]+).*/\1 \2 \3 \4 \5 \6 \7/' |
-            awk '{printf "| %s %s | %d | %d (%.1fx) | %d (%.1fx) | %d (%.1fx) | %d (%.1fx) |\n", $1, $2, $3, $4, $3/$4, $5, $3/$5, $6, $3/$6, $7, $3/$7}'
-    done
-    echo
-    echo "## Cost per call of the accelerated kernels"
-    echo
-    echo "Exclusive cycles per call from the instrumented builds (-finstrument-functions), so each"
-    echo "includes the same few dozen cycles of instrumentation. Keccak-f[1600] includes moving the 25"
-    echo "lanes in and out; an NTT includes the reduction to [0, q) (and, for the inverse, the scaling)."
-    echo "The Keccak column shown for the ISE builds is the polynomial build's (both use the same unit)."
-    echo
-    echo "| operation | kernel | calls | baseline | butterfly, same clock | butterfly, own clock | polynomial, same clock | polynomial, own clock |"
-    echo "|---|---|---|---|---|---|---|---|"
-    for s in $sets; do
-        python3 -I - "$base/${s}_prof.nm" "$base/${s}_prof.out" \
-            "$log/${s}_ise_bf_prof.nm" "$log/${s}_ise_bf_prof_same.out" "$log/${s}_ise_bf_prof_own.out" \
-            "$log/${s}_ise_prof.nm" "$log/${s}_ise_prof_same.out" "$log/${s}_ise_prof_own.out" <<'PY'
-import subprocess, sys
-nm_b, out_b, nm_f, out_fs, out_fo, nm_p, out_ps, out_po = sys.argv[1:]
+    python3 -I - "$base" "$log" $sets <<'PY'
+import re, subprocess, sys
+base, log, sets = sys.argv[1], sys.argv[2], sys.argv[3:]
+configs = [("bf", "ise_bf", "butterfly"), ("p1", "ise", "1 lane"), ("p2", "ise", "2 lanes"), ("p4", "ise", "4 lanes")]
+models = [("same", "CPU clock"), ("own", "ECP5 clock")]
+
+def bench(path):
+    return {(m[1], m[2]): int(m[3]) for m in re.finditer(r"^BENCH (\S+) (\S+) cycles=(\d+)", open(path).read(), re.M)}
+
 def percall(nm, out):
     rows = {}
     txt = subprocess.run([sys.executable, "-I", "scripts/pqc_profile.py", nm, out, "--percall"],
@@ -118,11 +105,36 @@ def percall(nm, out):
             op, kernel, calls, cyc = [c.strip() for c in line.strip("|").split("|")]
             rows[(op, kernel)] = (calls, int(cyc))
     return rows
-cols = [percall(nm_b, out_b), percall(nm_f, out_fs), percall(nm_f, out_fo), percall(nm_p, out_ps), percall(nm_p, out_po)]
-for key in cols[0]:
-    if all(key in c for c in cols):
-        print(f"| {key[0]} | {key[1]} | {cols[0][key][0]} | " + " | ".join(str(c[key][1]) for c in cols) + " |")
+
+hdr = " | ".join(["butterfly", "polynomial, 1 lane", "polynomial, 2 lanes", "polynomial, 4 lanes"])
+print("## End to end\n\nCycles, and speedup over the baseline.\n")
+for m, title in models:
+    print(f"### {title}\n")
+    print(f"| operation | baseline | {hdr} |")
+    print("|---|---|---|---|---|---|")
+    for s in sets:
+        b = bench(f"{base}/{s}.out")
+        cols = [bench(f"{log}/{s}_{c}_{m}.out") for c, _, _ in configs]
+        for key, v in b.items():
+            print(f"| {key[0]} {key[1]} | {v} | " + " | ".join(f"{c[key]} ({v / c[key]:.1f}x)" for c in cols) + " |")
+    print()
+
+print("## Cost per call of the accelerated kernels\n")
+print("Exclusive cycles per call from the instrumented builds (-finstrument-functions), so each")
+print("includes the same few dozen cycles of instrumentation. Keccak-f[1600] includes moving the 25")
+print("lanes in and out; an NTT includes the reduction to [0, q) (and, for the inverse, the scaling).")
+print("The Keccak unit is the same in every configuration.\n")
+for m, title in models:
+    print(f"### {title}\n")
+    print(f"| operation | kernel | calls | baseline | {hdr} |")
+    print("|---|---|---|---|---|---|---|---|")
+    for s in sets:
+        b = percall(f"{base}/{s}_prof.nm", f"{base}/{s}_prof.out")
+        cols = [percall(f"{log}/{s}_{b_}_prof.nm", f"{log}/{s}_{c}_prof_{m}.out") for c, b_, _ in configs]
+        for key in b:
+            if all(key in c for c in cols):
+                print(f"| {key[0]} | {key[1]} | {b[key][0]} | {b[key][1]} | " + " | ".join(str(c[key][1]) for c in cols) + " |")
+    print()
 PY
-    done
 } > results/pqc_ise_gem5.md
 cat results/pqc_ise_gem5.md

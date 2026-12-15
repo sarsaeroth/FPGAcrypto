@@ -11,6 +11,10 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | keccak | 119.4 | 8458 | 1607 | 0 | 0 | 24 | 201.0 |
 | ntt_mldsa | 55.3 | 888 | 380 | 13 | 0 | 4 | 72.3 |
 | ntt_mlkem | 69.1 | 368 | 204 | 4 | 0 | 4 | 57.9 |
+| ntt_poly2_mldsa | 50.3 | 3852 | 1127 | 26 | 2 | 561 | 11156.0 |
+| ntt_poly2_mlkem | 70.8 | 1950 | 709 | 8 | 2 | 491 | 6936.4 |
+| ntt_poly4_mldsa | 44.8 | 8481 | 2009 | 52 | 4 | 305 | 6802.4 |
+| ntt_poly4_mlkem | 66.0 | 4104 | 1195 | 16 | 4 | 267 | 4047.7 |
 | ntt_poly_mldsa | 52.6 | 1511 | 668 | 13 | 3 | 1073 | 20394.5 |
 | ntt_poly_mlkem | 70.5 | 821 | 426 | 4 | 3 | 939 | 13318.8 |
 
@@ -36,6 +40,10 @@ Issue interval is the number of cycles before the unit accepts its next input: 1
 | keccak | 24 | 24 | 24 / 24 | 201 / 201 |
 | ntt_mldsa | 4 | 1 | 4 / 1 | 73 / 19 |
 | ntt_mlkem | 4 | 1 | 4 / 1 | 58 / 15 |
+| ntt_poly2_mldsa | 561 | 561 | 561 / 561 | 11157 / 11157 |
+| ntt_poly2_mlkem | 491 | 491 | 491 / 491 | 6937 / 6937 |
+| ntt_poly4_mldsa | 305 | 305 | 305 / 305 | 6803 / 6803 |
+| ntt_poly4_mlkem | 267 | 267 | 267 / 267 | 4048 / 4048 |
 | ntt_poly_mldsa | 1073 | 1073 | 1073 / 1073 | 20395 / 20395 |
 | ntt_poly_mlkem | 939 | 939 | 939 / 939 | 13319 / 13319 |
 

@@ -2,7 +2,8 @@
 // as an ISE functional unit would receive them from the register file.
 module ntt_poly_reg #(
     parameter integer Q = 3329,
-    parameter integer W = 12
+    parameter integer W = 12,
+    parameter integer LANES = 1
 ) (
     input  wire         clk,
     input  wire         rst_n,
@@ -42,7 +43,7 @@ module ntt_poly_reg #(
         end
     end
 
-    ntt_poly #(.Q(Q), .W(W)) u_core (
+    ntt_poly #(.Q(Q), .W(W), .LANES(LANES)) u_core (
         .clk(clk), .rst_n(rst_n), .wr_en(wr_en_q), .wr_pair(wr_pair_q),
         .wr_c0(wr_c0_q), .wr_c1(wr_c1_q), .rd_pair(rd_pair_q), .rd_c0(rd_c0), .rd_c1(rd_c1),
         .start(start_q), .inverse(inverse_q), .busy(busy), .done(done)

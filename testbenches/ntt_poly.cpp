@@ -1,5 +1,6 @@
 // Testbench for designs/ntt_poly.v (polynomial-level NTT unit, beads fpga-6n1.3).
-// Built twice by the Makefile: NTT_Q=3329 (ML-KEM) and NTT_Q=8380417 (ML-DSA).
+// Built by the Makefile for NTT_Q=3329 (ML-KEM) and NTT_Q=8380417 (ML-DSA), each with
+// NTT_LANES = 1, 2 and 4 butterflies per cycle (beads fpga-6n1.5).
 //
 // The reference is the pq-crystals code in third_party/ (kyber ntt()/invntt(), dilithium
 // ntt()/invntt_tomont()), compiled into this harness. It keeps coefficients in signed
@@ -22,12 +23,18 @@
 #ifndef NTT_Q
 #error "define NTT_Q"
 #endif
+#ifndef NTT_LANES
+#define NTT_LANES 1
+#endif
+#define NTT_STR2(x) #x
+#define NTT_STR(x) NTT_STR2(x)
 static const int64_t Q = NTT_Q;
 
 #if NTT_Q == 3329
 #include "params.h"
 #include "ntt.h"
-static const char *kName = "ntt_poly_mlkem";
+// Must match the design names used by `make synth` (scripts/synth_report.py joins on it)
+static const char *kName = NTT_LANES == 1 ? "ntt_poly_mlkem" : "ntt_poly" NTT_STR(NTT_LANES) "_mlkem";
 static const int kLayers = 7;
 static const int64_t kRefInvScale = 1441;   // invntt: * mont^2/128, then Montgomery (/2^16)
 static const int kMontBits = 16;
@@ -46,7 +53,7 @@ static void ref_inv(std::vector<int64_t> &x) {
 #elif NTT_Q == 8380417
 #include "params.h"
 #include "ntt.h"
-static const char *kName = "ntt_poly_mldsa";
+static const char *kName = NTT_LANES == 1 ? "ntt_poly_mldsa" : "ntt_poly" NTT_STR(NTT_LANES) "_mldsa";
 static const int kLayers = 8;
 static const int64_t kRefInvScale = 41978;  // invntt_tomont: * mont^2/256, then Montgomery (/2^32)
 static const int kMontBits = 32;

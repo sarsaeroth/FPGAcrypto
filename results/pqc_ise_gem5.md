@@ -5,102 +5,186 @@ results/pqc_baseline_gem5.md, with Keccak-f[1600] on the Keccak unit (kc.wr / kc
 and the NTT on one of two units (sw/pqc/ise.h; gem5 model in patches/gem5-pqc-ise.patch):
 
 - **butterfly**: one butterfly per instruction (ntt.bf, designs/ntt_bf.v), issued eight at a time.
-- **polynomial**: a unit holding the whole polynomial (designs/ntt_poly.v): load it one
-  coefficient pair per instruction (np.wr), transform it with one instruction (np.ntt), read it
-  back (np.rd).
+- **polynomial, L lanes**: a unit holding the whole polynomial (designs/ntt_poly.v, LANES = 1, 2
+  or 4 butterflies per cycle): load it one coefficient pair per instruction (np.wr), transform
+  it with one instruction (np.ntt), read it back (np.rd). The software is the same for every
+  lane count; only the unit's latency differs.
 
 Every build passes the NIST ACVP check on gem5. Cycles are rdcycle, mean of 3 runs.
 
 Unit costs come from results/hw_latency.json, that is from the RTL cycle counts and ECP5
-f_max (beads fpga-9dd). **same clock**: the units run at the CPU clock (Keccak 24 cycles, butterfly
-4 cycles at one per cycle, polynomial NTT 939 / 1073 cycles for ML-KEM / ML-DSA). **own clock**:
-the units run at their ECP5 f_max, rounded up to CPU cycles. Each transfer through a unit's host
-port (a Keccak lane, a coefficient pair) takes one unit cycle: 1 CPU cycle under same clock,
-9 (Keccak) or 15 / 20 (polynomial NTT) under own clock. Software also reduces coefficients to
-[0, q) before each NTT and scales after the inverse. Clock-domain crossing is not charged.
+f_max (beads fpga-9dd). **CPU clock** (same-clock model): the units run at the CPU clock.
+**ECP5 clock** (own-clock model): each unit runs at its own ECP5 f_max, rounded up to CPU
+cycles. Each transfer through a unit's host port (a Keccak lane, a coefficient pair) takes one
+unit cycle. Software also reduces coefficients to [0, q) before each NTT and scales after the
+inverse. Clock-domain crossing is not charged.
 
 ## End to end
 
 Cycles, and speedup over the baseline.
 
-| operation | baseline | butterfly, same clock | butterfly, own clock | polynomial, same clock | polynomial, own clock |
+### CPU clock
+
+| operation | baseline | butterfly | polynomial, 1 lane | polynomial, 2 lanes | polynomial, 4 lanes |
 |---|---|---|---|---|---|
-| mlkem512 keygen | 473846 | 216057 (2.2x) | 296651 (1.6x) | 197503 (2.4x) | 279303 (1.7x) |
-| mlkem512 encaps | 580594 | 270095 (2.1x) | 366585 (1.6x) | 240441 (2.4x) | 332059 (1.7x) |
-| mlkem512 decaps | 744055 | 375877 (2.0x) | 523951 (1.4x) | 329960 (2.3x) | 463481 (1.6x) |
-| mlkem768 keygen | 803961 | 391258 (2.1x) | 512485 (1.6x) | 364464 (2.2x) | 484037 (1.7x) |
-| mlkem768 encaps | 952339 | 454870 (2.1x) | 592920 (1.6x) | 417744 (2.3x) | 552321 (1.7x) |
-| mlkem768 decaps | 1170521 | 599692 (2.0x) | 807140 (1.5x) | 541447 (2.2x) | 729108 (1.6x) |
-| mlkem1024 keygen | 1237329 | 601533 (2.1x) | 768625 (1.6x) | 567462 (2.2x) | 737277 (1.7x) |
-| mlkem1024 encaps | 1409366 | 682077 (2.1x) | 865838 (1.6x) | 628162 (2.2x) | 820823 (1.7x) |
-| mlkem1024 decaps | 1682558 | 865575 (1.9x) | 1135080 (1.5x) | 789375 (2.1x) | 1066744 (1.6x) |
-| mldsa44 keygen | 1371587 | 476123 (2.9x) | 719762 (1.9x) | 425417 (3.2x) | 676920 (2.0x) |
-| mldsa44 sign | 4234854 | 1962144 (2.2x) | 3510104 (1.2x) | 1579640 (2.7x) | 3057553 (1.4x) |
-| mldsa44 verify | 1516499 | 559842 (2.7x) | 927543 (1.6x) | 480424 (3.2x) | 847578 (1.8x) |
-| mldsa65 keygen | 2393087 | 805883 (3.0x) | 1160363 (2.1x) | 733962 (3.3x) | 1098275 (2.2x) |
-| mldsa65 sign | 7048436 | 3373484 (2.1x) | 5879581 (1.2x) | 2768142 (2.5x) | 5148601 (1.4x) |
-| mldsa65 verify | 2483004 | 878964 (2.8x) | 1402684 (1.8x) | 773420 (3.2x) | 1289534 (1.9x) |
-| mldsa87 keygen | 3961083 | 1284821 (3.1x) | 1795853 (2.2x) | 1195584 (3.3x) | 1724099 (2.3x) |
-| mldsa87 sign | 10051439 | 4732875 (2.1x) | 7946159 (1.3x) | 3996776 (2.5x) | 7046317 (1.4x) |
-| mldsa87 verify | 4149575 | 1411878 (2.9x) | 2142673 (1.9x) | 1283536 (3.2x) | 1998108 (2.1x) |
+| mlkem512 keygen | 473846 | 216057 (2.2x) | 197503 (2.4x) | 195460 (2.4x) | 194276 (2.4x) |
+| mlkem512 encaps | 580594 | 270095 (2.1x) | 240441 (2.4x) | 238050 (2.4x) | 236869 (2.5x) |
+| mlkem512 decaps | 744055 | 375877 (2.0x) | 329960 (2.3x) | 326372 (2.3x) | 324720 (2.3x) |
+| mlkem768 keygen | 803961 | 391258 (2.1x) | 364464 (2.2x) | 361490 (2.2x) | 360040 (2.2x) |
+| mlkem768 encaps | 952339 | 454870 (2.1x) | 417744 (2.3x) | 414304 (2.3x) | 412911 (2.3x) |
+| mlkem768 decaps | 1170521 | 599692 (2.0x) | 541447 (2.2x) | 536517 (2.2x) | 534143 (2.2x) |
+| mlkem1024 keygen | 1237329 | 601533 (2.1x) | 567462 (2.2x) | 563344 (2.2x) | 561190 (2.2x) |
+| mlkem1024 encaps | 1409366 | 682077 (2.1x) | 628162 (2.2x) | 623122 (2.3x) | 620850 (2.3x) |
+| mlkem1024 decaps | 1682558 | 865575 (1.9x) | 789375 (2.1x) | 781829 (2.2x) | 778182 (2.2x) |
+| mldsa44 keygen | 1371587 | 476123 (2.9x) | 425417 (3.2x) | 421037 (3.3x) | 418576 (3.3x) |
+| mldsa44 sign | 4234854 | 1962144 (2.2x) | 1579640 (2.7x) | 1549029 (2.7x) | 1533689 (2.8x) |
+| mldsa44 verify | 1516499 | 559842 (2.7x) | 480424 (3.2x) | 473167 (3.2x) | 469588 (3.2x) |
+| mldsa65 keygen | 2393087 | 805883 (3.0x) | 733962 (3.3x) | 727760 (3.3x) | 724482 (3.3x) |
+| mldsa65 sign | 7048436 | 3373484 (2.1x) | 2768142 (2.5x) | 2718510 (2.6x) | 2693633 (2.6x) |
+| mldsa65 verify | 2483004 | 878964 (2.8x) | 773420 (3.2x) | 763650 (3.3x) | 758782 (3.3x) |
+| mldsa87 keygen | 3961083 | 1284821 (3.1x) | 1195584 (3.3x) | 1187196 (3.3x) | 1182667 (3.3x) |
+| mldsa87 sign | 10051439 | 4732875 (2.1x) | 3996776 (2.5x) | 3934352 (2.6x) | 3902789 (2.6x) |
+| mldsa87 verify | 4149575 | 1411878 (2.9x) | 1283536 (3.2x) | 1270736 (3.3x) | 1264336 (3.3x) |
+
+### ECP5 clock
+
+| operation | baseline | butterfly | polynomial, 1 lane | polynomial, 2 lanes | polynomial, 4 lanes |
+|---|---|---|---|---|---|
+| mlkem512 keygen | 473846 | 296651 (1.6x) | 279303 (1.7x) | 249629 (1.9x) | 237063 (2.0x) |
+| mlkem512 encaps | 580594 | 366585 (1.6x) | 332059 (1.7x) | 298143 (1.9x) | 283888 (2.0x) |
+| mlkem512 decaps | 744055 | 523951 (1.4x) | 463481 (1.6x) | 412425 (1.8x) | 391354 (1.9x) |
+| mlkem768 keygen | 803961 | 512485 (1.6x) | 484037 (1.7x) | 441498 (1.8x) | 423685 (1.9x) |
+| mlkem768 encaps | 952339 | 592920 (1.6x) | 552321 (1.7x) | 503404 (1.9x) | 482960 (2.0x) |
+| mlkem768 decaps | 1170521 | 807140 (1.5x) | 729108 (1.6x) | 658904 (1.8x) | 629933 (1.9x) |
+| mlkem1024 keygen | 1237329 | 768625 (1.6x) | 737277 (1.7x) | 677711 (1.8x) | 652849 (1.9x) |
+| mlkem1024 encaps | 1409366 | 865838 (1.6x) | 820823 (1.7x) | 750668 (1.9x) | 721062 (2.0x) |
+| mlkem1024 decaps | 1682558 | 1135080 (1.5x) | 1066744 (1.6x) | 960451 (1.8x) | 915795 (1.8x) |
+| mldsa44 keygen | 1371587 | 719762 (1.9x) | 676920 (2.0x) | 593643 (2.3x) | 560688 (2.4x) |
+| mldsa44 sign | 4234854 | 3510104 (1.2x) | 3057553 (1.4x) | 2503040 (1.7x) | 2287177 (1.9x) |
+| mldsa44 verify | 1516499 | 927543 (1.6x) | 847578 (1.8x) | 718260 (2.1x) | 667272 (2.3x) |
+| mldsa65 keygen | 2393087 | 1160363 (2.1x) | 1098275 (2.2x) | 984266 (2.4x) | 939221 (2.5x) |
+| mldsa65 sign | 7048436 | 5879581 (1.2x) | 5148601 (1.4x) | 4255641 (1.7x) | 3908109 (1.8x) |
+| mldsa65 verify | 2483004 | 1402684 (1.8x) | 1289534 (1.9x) | 1114012 (2.2x) | 1045089 (2.4x) |
+| mldsa87 keygen | 3961083 | 1795853 (2.2x) | 1724099 (2.3x) | 1567069 (2.5x) | 1504763 (2.6x) |
+| mldsa87 sign | 10051439 | 7946159 (1.3x) | 7046317 (1.4x) | 5916226 (1.7x) | 5476704 (1.8x) |
+| mldsa87 verify | 4149575 | 2142673 (1.9x) | 1998108 (2.1x) | 1767158 (2.3x) | 1676711 (2.5x) |
 
 ## Cost per call of the accelerated kernels
 
 Exclusive cycles per call from the instrumented builds (-finstrument-functions), so each
 includes the same few dozen cycles of instrumentation. Keccak-f[1600] includes moving the 25
 lanes in and out; an NTT includes the reduction to [0, q) (and, for the inverse, the scaling).
-The Keccak column shown for the ISE builds is the polynomial build's (both use the same unit).
+The Keccak unit is the same in every configuration.
 
-| operation | kernel | calls | baseline | butterfly, same clock | butterfly, own clock | polynomial, same clock | polynomial, own clock |
+### CPU clock
+
+| operation | kernel | calls | baseline | butterfly | polynomial, 1 lane | polynomial, 2 lanes | polynomial, 4 lanes |
 |---|---|---|---|---|---|---|---|
-| mlkem512/keygen | KeccakF1600_StatePermute | 27 | 7720 | 347 | 858 | 344 | 829 |
-| mlkem512/keygen | ntt | 4 | 25593 | 10892 | 28010 | 6338 | 24744 |
-| mlkem512/encaps | KeccakF1600_StatePermute | 26 | 7723 | 345 | 832 | 351 | 856 |
-| mlkem512/encaps | invntt | 3 | 44784 | 15030 | 32144 | 8468 | 27903 |
-| mlkem512/encaps | ntt | 2 | 25666 | 10920 | 28035 | 6105 | 21419 |
-| mlkem512/decaps | KeccakF1600_StatePermute | 26 | 7721 | 344 | 817 | 346 | 826 |
-| mlkem512/decaps | invntt | 4 | 44767 | 14985 | 32105 | 8389 | 26793 |
-| mlkem512/decaps | ntt | 4 | 25606 | 10888 | 28005 | 6114 | 21429 |
-| mlkem768/keygen | KeccakF1600_StatePermute | 43 | 7721 | 342 | 781 | 342 | 780 |
-| mlkem768/keygen | ntt | 6 | 25550 | 10879 | 27997 | 6215 | 21418 |
-| mlkem768/encaps | KeccakF1600_StatePermute | 44 | 7721 | 342 | 794 | 345 | 828 |
-| mlkem768/encaps | invntt | 4 | 44765 | 15020 | 32135 | 8389 | 26792 |
-| mlkem768/encaps | ntt | 3 | 25589 | 10896 | 28013 | 6214 | 21417 |
-| mlkem768/decaps | KeccakF1600_StatePermute | 44 | 7720 | 341 | 781 | 343 | 815 |
-| mlkem768/decaps | invntt | 5 | 44763 | 14991 | 32111 | 8529 | 28787 |
-| mlkem768/decaps | ntt | 6 | 25562 | 10872 | 27990 | 6214 | 21417 |
-| mlkem1024/keygen | KeccakF1600_StatePermute | 69 | 7715 | 345 | 776 | 340 | 776 |
-| mlkem1024/keygen | ntt | 8 | 25577 | 10870 | 27989 | 6222 | 23083 |
-| mlkem1024/encaps | KeccakF1600_StatePermute | 70 | 7715 | 344 | 770 | 342 | 799 |
-| mlkem1024/encaps | invntt | 5 | 44795 | 14990 | 32110 | 8902 | 34106 |
-| mlkem1024/encaps | ntt | 4 | 25612 | 10885 | 28003 | 6103 | 21418 |
-| mlkem1024/decaps | KeccakF1600_StatePermute | 70 | 7715 | 345 | 776 | 341 | 785 |
-| mlkem1024/decaps | invntt | 6 | 44796 | 14980 | 32099 | 9089 | 36766 |
-| mlkem1024/decaps | ntt | 8 | 25582 | 10872 | 27990 | 6220 | 23081 |
-| mldsa44/keygen | KeccakF1600_StatePermute | 99 | 7721 | 339 | 775 | 340 | 781 |
-| mldsa44/keygen | invntt_tomont | 4 | 33447 | 14815 | 39855 | 8038 | 36399 |
-| mldsa44/keygen | ntt | 4 | 27614 | 10841 | 35879 | 5607 | 33969 |
-| mldsa44/sign | KeccakF1600_StatePermute | 194 | 7722 | 337 | 756 | 338 | 770 |
-| mldsa44/sign | invntt_tomont | 40 | 33426 | 14815 | 39857 | 7797 | 31815 |
-| mldsa44/sign | ntt | 32 | 27583 | 10832 | 35869 | 5415 | 30158 |
-| mldsa44/verify | KeccakF1600_StatePermute | 99 | 7721 | 338 | 760 | 339 | 771 |
-| mldsa44/verify | invntt_tomont | 4 | 33435 | 14834 | 39874 | 8038 | 36399 |
-| mldsa44/verify | ntt | 9 | 27596 | 10839 | 35877 | 5578 | 33405 |
-| mldsa65/keygen | KeccakF1600_StatePermute | 188 | 7720 | 338 | 767 | 344 | 768 |
-| mldsa65/keygen | invntt_tomont | 6 | 33465 | 14816 | 39856 | 7951 | 34703 |
-| mldsa65/keygen | ntt | 5 | 27601 | 10835 | 35873 | 5339 | 28876 |
-| mldsa65/sign | KeccakF1600_StatePermute | 251 | 7721 | 337 | 758 | 352 | 765 |
-| mldsa65/sign | invntt_tomont | 51 | 33437 | 14811 | 39851 | 7793 | 31706 |
-| mldsa65/sign | ntt | 35 | 27566 | 10826 | 35864 | 5404 | 30044 |
-| mldsa65/verify | KeccakF1600_StatePermute | 174 | 7720 | 337 | 759 | 338 | 764 |
-| mldsa65/verify | invntt_tomont | 6 | 33449 | 14821 | 39861 | 7950 | 34701 |
-| mldsa65/verify | ntt | 12 | 27567 | 10828 | 35866 | 5521 | 32276 |
-| mldsa87/keygen | KeccakF1600_StatePermute | 324 | 7720 | 337 | 761 | 339 | 763 |
-| mldsa87/keygen | invntt_tomont | 8 | 33695 | 14817 | 39857 | 8039 | 36399 |
-| mldsa87/keygen | ntt | 7 | 27552 | 10828 | 35866 | 5492 | 31785 |
-| mldsa87/sign | KeccakF1600_StatePermute | 372 | 7720 | 337 | 756 | 339 | 761 |
-| mldsa87/sign | invntt_tomont | 54 | 33674 | 14810 | 39850 | 7791 | 31683 |
-| mldsa87/sign | ntt | 39 | 27547 | 10819 | 35858 | 5452 | 30967 |
-| mldsa87/verify | KeccakF1600_StatePermute | 311 | 7720 | 337 | 758 | 339 | 765 |
-| mldsa87/verify | invntt_tomont | 8 | 33680 | 14818 | 39860 | 7905 | 33852 |
-| mldsa87/verify | ntt | 16 | 27549 | 10820 | 35860 | 5477 | 31425 |
+| mlkem512/keygen | KeccakF1600_StatePermute | 27 | 7720 | 347 | 344 | 344 | 344 |
+| mlkem512/keygen | ntt | 4 | 25593 | 10892 | 6338 | 5778 | 5498 |
+| mlkem512/encaps | KeccakF1600_StatePermute | 26 | 7723 | 345 | 351 | 351 | 351 |
+| mlkem512/encaps | invntt | 3 | 44784 | 15030 | 8468 | 7871 | 7572 |
+| mlkem512/encaps | ntt | 2 | 25666 | 10920 | 6105 | 5657 | 5433 |
+| mlkem512/decaps | KeccakF1600_StatePermute | 26 | 7721 | 344 | 346 | 346 | 346 |
+| mlkem512/decaps | invntt | 4 | 44767 | 14985 | 8389 | 7829 | 7549 |
+| mlkem512/decaps | ntt | 4 | 25606 | 10888 | 6114 | 5666 | 5442 |
+| mlkem768/keygen | KeccakF1600_StatePermute | 43 | 7721 | 342 | 342 | 342 | 342 |
+| mlkem768/keygen | ntt | 6 | 25550 | 10879 | 6215 | 5767 | 5543 |
+| mlkem768/encaps | KeccakF1600_StatePermute | 44 | 7721 | 342 | 345 | 345 | 345 |
+| mlkem768/encaps | invntt | 4 | 44765 | 15020 | 8389 | 7829 | 7549 |
+| mlkem768/encaps | ntt | 3 | 25589 | 10896 | 6214 | 5766 | 5542 |
+| mlkem768/decaps | KeccakF1600_StatePermute | 44 | 7720 | 341 | 343 | 343 | 343 |
+| mlkem768/decaps | invntt | 5 | 44763 | 14991 | 8529 | 7902 | 7589 |
+| mlkem768/decaps | ntt | 6 | 25562 | 10872 | 6214 | 5766 | 5542 |
+| mlkem1024/keygen | KeccakF1600_StatePermute | 69 | 7715 | 345 | 340 | 340 | 340 |
+| mlkem1024/keygen | ntt | 8 | 25577 | 10870 | 6222 | 5718 | 5466 |
+| mlkem1024/encaps | KeccakF1600_StatePermute | 70 | 7715 | 344 | 342 | 342 | 342 |
+| mlkem1024/encaps | invntt | 5 | 44795 | 14990 | 8902 | 8096 | 7693 |
+| mlkem1024/encaps | ntt | 4 | 25612 | 10885 | 6103 | 5655 | 5431 |
+| mlkem1024/decaps | KeccakF1600_StatePermute | 70 | 7715 | 345 | 341 | 341 | 341 |
+| mlkem1024/decaps | invntt | 6 | 44796 | 14980 | 9089 | 8193 | 7745 |
+| mlkem1024/decaps | ntt | 8 | 25582 | 10872 | 6220 | 5716 | 5464 |
+| mldsa44/keygen | KeccakF1600_StatePermute | 99 | 7721 | 339 | 340 | 340 | 340 |
+| mldsa44/keygen | invntt_tomont | 4 | 33447 | 14815 | 8038 | 7398 | 7078 |
+| mldsa44/keygen | ntt | 4 | 27614 | 10841 | 5607 | 4967 | 4647 |
+| mldsa44/sign | KeccakF1600_StatePermute | 194 | 7722 | 337 | 338 | 338 | 338 |
+| mldsa44/sign | invntt_tomont | 40 | 33426 | 14815 | 7797 | 7272 | 7010 |
+| mldsa44/sign | ntt | 32 | 27583 | 10832 | 5415 | 4871 | 4599 |
+| mldsa44/verify | KeccakF1600_StatePermute | 99 | 7721 | 338 | 339 | 339 | 339 |
+| mldsa44/verify | invntt_tomont | 4 | 33435 | 14834 | 8038 | 7398 | 7078 |
+| mldsa44/verify | ntt | 9 | 27596 | 10839 | 5578 | 4953 | 4640 |
+| mldsa65/keygen | KeccakF1600_StatePermute | 188 | 7720 | 338 | 344 | 344 | 344 |
+| mldsa65/keygen | invntt_tomont | 6 | 33465 | 14816 | 7951 | 7354 | 7055 |
+| mldsa65/keygen | ntt | 5 | 27601 | 10835 | 5339 | 4827 | 4571 |
+| mldsa65/sign | KeccakF1600_StatePermute | 251 | 7721 | 337 | 352 | 352 | 352 |
+| mldsa65/sign | invntt_tomont | 51 | 33437 | 14811 | 7793 | 7271 | 7010 |
+| mldsa65/sign | ntt | 35 | 27566 | 10826 | 5404 | 4863 | 4592 |
+| mldsa65/verify | KeccakF1600_StatePermute | 174 | 7720 | 337 | 338 | 338 | 338 |
+| mldsa65/verify | invntt_tomont | 6 | 33449 | 14821 | 7950 | 7352 | 7054 |
+| mldsa65/verify | ntt | 12 | 27567 | 10828 | 5521 | 4924 | 4625 |
+| mldsa87/keygen | KeccakF1600_StatePermute | 324 | 7720 | 337 | 339 | 339 | 339 |
+| mldsa87/keygen | invntt_tomont | 8 | 33695 | 14817 | 8039 | 7399 | 7079 |
+| mldsa87/keygen | ntt | 7 | 27552 | 10828 | 5492 | 4907 | 4615 |
+| mldsa87/sign | KeccakF1600_StatePermute | 372 | 7720 | 337 | 339 | 339 | 339 |
+| mldsa87/sign | invntt_tomont | 54 | 33674 | 14810 | 7791 | 7270 | 7009 |
+| mldsa87/sign | ntt | 39 | 27547 | 10819 | 5452 | 4888 | 4606 |
+| mldsa87/verify | KeccakF1600_StatePermute | 311 | 7720 | 337 | 339 | 339 | 339 |
+| mldsa87/verify | invntt_tomont | 8 | 33680 | 14818 | 7905 | 7329 | 7041 |
+| mldsa87/verify | ntt | 16 | 27549 | 10820 | 5477 | 4901 | 4613 |
+
+### ECP5 clock
+
+| operation | kernel | calls | baseline | butterfly | polynomial, 1 lane | polynomial, 2 lanes | polynomial, 4 lanes |
+|---|---|---|---|---|---|---|---|
+| mlkem512/keygen | KeccakF1600_StatePermute | 27 | 7720 | 858 | 829 | 829 | 829 |
+| mlkem512/keygen | ntt | 4 | 25593 | 28010 | 24744 | 16767 | 13411 |
+| mlkem512/encaps | KeccakF1600_StatePermute | 26 | 7723 | 832 | 856 | 856 | 856 |
+| mlkem512/encaps | invntt | 3 | 44784 | 32144 | 27903 | 19393 | 15797 |
+| mlkem512/encaps | ntt | 2 | 25666 | 28035 | 21419 | 15037 | 12404 |
+| mlkem512/decaps | KeccakF1600_StatePermute | 26 | 7721 | 817 | 826 | 826 | 826 |
+| mlkem512/decaps | invntt | 4 | 44767 | 32105 | 26793 | 18815 | 15460 |
+| mlkem512/decaps | ntt | 4 | 25606 | 28005 | 21429 | 15047 | 12414 |
+| mlkem768/keygen | KeccakF1600_StatePermute | 43 | 7721 | 781 | 780 | 780 | 780 |
+| mlkem768/keygen | ntt | 6 | 25550 | 27997 | 21418 | 15036 | 12403 |
+| mlkem768/encaps | KeccakF1600_StatePermute | 44 | 7721 | 794 | 828 | 828 | 828 |
+| mlkem768/encaps | invntt | 4 | 44765 | 32135 | 26792 | 18814 | 15459 |
+| mlkem768/encaps | ntt | 3 | 25589 | 28013 | 21417 | 15035 | 12402 |
+| mlkem768/decaps | KeccakF1600_StatePermute | 44 | 7720 | 781 | 815 | 815 | 815 |
+| mlkem768/decaps | invntt | 5 | 44763 | 32111 | 28787 | 19852 | 16063 |
+| mlkem768/decaps | ntt | 6 | 25562 | 27990 | 21417 | 15035 | 12402 |
+| mlkem1024/keygen | KeccakF1600_StatePermute | 69 | 7715 | 776 | 776 | 776 | 776 |
+| mlkem1024/keygen | ntt | 8 | 25577 | 27989 | 23083 | 15903 | 12909 |
+| mlkem1024/encaps | KeccakF1600_StatePermute | 70 | 7715 | 770 | 799 | 799 | 799 |
+| mlkem1024/encaps | invntt | 5 | 44795 | 32110 | 34106 | 22618 | 17673 |
+| mlkem1024/encaps | ntt | 4 | 25612 | 28003 | 21418 | 15036 | 12403 |
+| mlkem1024/decaps | KeccakF1600_StatePermute | 70 | 7715 | 776 | 785 | 785 | 785 |
+| mlkem1024/decaps | invntt | 6 | 44796 | 32099 | 36766 | 24002 | 18479 |
+| mlkem1024/decaps | ntt | 8 | 25582 | 27990 | 23081 | 15902 | 12907 |
+| mldsa44/keygen | KeccakF1600_StatePermute | 99 | 7721 | 775 | 781 | 781 | 781 |
+| mldsa44/keygen | invntt_tomont | 4 | 33447 | 39855 | 36399 | 24852 | 20177 |
+| mldsa44/keygen | ntt | 4 | 27614 | 35879 | 33969 | 22422 | 17747 |
+| mldsa44/sign | KeccakF1600_StatePermute | 194 | 7722 | 756 | 770 | 770 | 770 |
+| mldsa44/sign | invntt_tomont | 40 | 33426 | 39857 | 31815 | 22346 | 18651 |
+| mldsa44/sign | ntt | 32 | 27583 | 35869 | 30158 | 20343 | 16484 |
+| mldsa44/verify | KeccakF1600_StatePermute | 99 | 7721 | 760 | 771 | 771 | 771 |
+| mldsa44/verify | invntt_tomont | 4 | 33435 | 39874 | 36399 | 24852 | 20177 |
+| mldsa44/verify | ntt | 9 | 27596 | 35877 | 33405 | 22114 | 17559 |
+| mldsa65/keygen | KeccakF1600_StatePermute | 188 | 7720 | 767 | 768 | 768 | 768 |
+| mldsa65/keygen | invntt_tomont | 6 | 33465 | 39856 | 34703 | 23925 | 19613 |
+| mldsa65/keygen | ntt | 5 | 27601 | 35873 | 28876 | 19638 | 16052 |
+| mldsa65/sign | KeccakF1600_StatePermute | 251 | 7721 | 758 | 765 | 765 | 765 |
+| mldsa65/sign | invntt_tomont | 51 | 33437 | 39851 | 31706 | 22287 | 18615 |
+| mldsa65/sign | ntt | 35 | 27566 | 35864 | 30044 | 20278 | 16443 |
+| mldsa65/verify | KeccakF1600_StatePermute | 174 | 7720 | 759 | 764 | 764 | 764 |
+| mldsa65/verify | invntt_tomont | 6 | 33449 | 39861 | 34701 | 23924 | 19612 |
+| mldsa65/verify | ntt | 12 | 27567 | 35866 | 32276 | 21498 | 17186 |
+| mldsa87/keygen | KeccakF1600_StatePermute | 324 | 7720 | 761 | 763 | 763 | 763 |
+| mldsa87/keygen | invntt_tomont | 8 | 33695 | 39857 | 36399 | 24852 | 20177 |
+| mldsa87/keygen | ntt | 7 | 27552 | 35866 | 31785 | 21228 | 17019 |
+| mldsa87/sign | KeccakF1600_StatePermute | 372 | 7720 | 756 | 761 | 761 | 761 |
+| mldsa87/sign | invntt_tomont | 54 | 33674 | 39850 | 31683 | 22274 | 18733 |
+| mldsa87/sign | ntt | 39 | 27547 | 35858 | 30967 | 20782 | 16749 |
+| mldsa87/verify | KeccakF1600_StatePermute | 311 | 7720 | 758 | 765 | 765 | 765 |
+| mldsa87/verify | invntt_tomont | 8 | 33680 | 39860 | 33852 | 23460 | 19329 |
+| mldsa87/verify | ntt | 16 | 27549 | 35860 | 31425 | 21032 | 16902 |
+

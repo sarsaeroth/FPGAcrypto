@@ -75,7 +75,7 @@ int main(int argc, char **argv) {
             }
             if (cycles < 0) {
                 if (timeouts++ < 3) printf("  vector %d %s: timeout\n", v, dir ? "decrypt" : "encrypt");
-            } else if (tb->cipher != want) {
+            } else if (tb->cipher != want || tb->error) {
                 if (wrong++ < 5) {
                     printf("  vector %d %s: n=%u exp=%u base=%u: got %u, expected %u (Python pow)\n", v,
                            dir ? "decrypt" : "encrypt", x.n, exp, base, tb->cipher, want);
@@ -87,6 +87,24 @@ int main(int argc, char **argv) {
            "(%d wrong, %d timeouts)\n",
            kNumRsaVectors, (wrong || timeouts) ? "FAIL" : "PASS", wrong, timeouts);
     all_pass &= wrong == 0 && timeouts == 0;
+
+    // Edge cases (beads fpga-5c9): n = 1 gives 0 for any e (Python pow(m, e, 1) == 0), e = 0
+    // gives 1 for n > 1, and n = 0 has no answer: error = 1, cipher = 0. A normal run
+    // afterwards must clear the error.
+    struct Edge { uint32_t n, e, m, c; bool error; };
+    const Edge edges[] = {{1, 0, 5, 0, false}, {1, 17, 5, 0, false}, {3233, 0, 65, 1, false},
+                          {0, 17, 65, 0, true}, {3233, 17, 65, 2790, false}};
+    int edge_fail = 0;
+    for (const Edge &x : edges) {
+        const int cycles = run(tb, x.n, x.e, x.m);
+        if (cycles < 0 || tb->cipher != x.c || tb->error != x.error) {
+            edge_fail++;
+            printf("  n=%u e=%u m=%u: cipher=%u error=%d (%d cycles), expected %u error=%d\n", x.n, x.e, x.m,
+                   tb->cipher, tb->error, cycles, x.c, x.error);
+        }
+    }
+    printf("RSA edge cases (n=1, e=0, n=0 -> error, then a normal run): %s\n", edge_fail ? "FAIL" : "PASS");
+    all_pass &= edge_fail == 0;
 
     // Square-and-multiply: latency depends on the exponent, so report the observed range.
     printf("CYCLES rsa_basic %d %d\n", min_cycles, max_cycles);

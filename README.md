@@ -10,7 +10,7 @@ This subdirectory features a collection of Verilog scripts corresponding to vari
 - `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree (11 cycles). Detects any single-lane fault; identical faults in both lanes are not detected
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)
 - `rsa_ladder.v` - RSA decryption c^d mod n with a Montgomery ladder for SPA resistance (33 cycles for any d)
-- `rsa_blind.v` - RSA decryption with base blinding (c * r^e, then ^d by Montgomery ladder, then * r^-1) for DPA resistance; raises `error` if gcd(r, n) != 1
+- `rsa_blind.v` - RSA decryption with base blinding (c * r^e, then ^d by Montgomery ladder, then * r^-1) for DPA resistance; raises `error` if gcd(r, n) != 1 or n = 0 (`rsa_basic` and `rsa_ladder` also raise `error` for n = 0)
 - `keccak.v` - Keccak-f[1600] permutation (FIPS 202), one round per cycle, constant 24-cycle latency; the hash core shared by ML-KEM, ML-DSA and SLH-DSA
 - `ntt_bf.v` - NTT butterfly (forward and inverse modes) with Barrett modular multiply, parameterized for ML-KEM (q=3329) and ML-DSA (q=8380417); 4-stage pipeline (4-cycle latency, one butterfly per cycle)
 

@@ -16,6 +16,7 @@
 // r must be invertible mod n. If gcd(r, n) != 1 (including r mod n == 0), step 1 has
 // no answer: the core finishes with done = 1, error = 1 and m = 0, and the caller
 // must retry with a new r (beads fpga-k06). All inputs are captured on start.
+// n = 0 likewise gives done = 1, error = 1, m = 0 (beads fpga-5c9).
 // Latency depends on r (EEA steps) and on e's bit length, both non-secret.
 // Toy size: n < 2^32, with behavioral 64-bit `%` and `/` (not realistic FPGA hardware).
 module rsa_blind(
@@ -118,12 +119,19 @@ module rsa_blind(
                         error <= 1'b0;
                         // Initialize EEA: find inverse of rand_r mod n
                         eea_old_r <= {32'b0, n};
-                        eea_new_r <= {32'b0, rand_r} % {32'b0, n};
+                        eea_new_r <= (n == 32'd0) ? 64'd0 : {32'b0, rand_r} % {32'b0, n};
                         eea_old_s <= 64'd0;
                         eea_old_s_neg <= 1'b0;
                         eea_new_s <= 64'd1;
                         eea_new_s_neg <= 1'b0;
-                        state <= COMP_RINV;
+                        if (n == 32'd0) begin
+                            // No answer mod 0 (beads fpga-5c9)
+                            R0 <= 64'd0;
+                            error <= 1'b1;
+                            state <= DONE_ST;
+                        end else begin
+                            state <= COMP_RINV;
+                        end
                     end
                 end
 

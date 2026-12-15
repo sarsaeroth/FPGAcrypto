@@ -102,6 +102,24 @@ int main(int argc, char **argv) {
            bad_fail ? "FAIL" : "PASS");
     all_pass &= bad_fail == 0;
 
+    // Edge cases (beads fpga-5c9): n = 1 gives 0 (Python pow(c, d, 1) == 0), n = 0 has no
+    // answer (error = 1, m = 0), and a normal run afterwards must clear the error.
+    struct Edge { uint32_t n, e, d, c, r, m; bool error; };
+    const Edge edges[] = {{1, 17, 2753, 5, 7, 0, false}, {1, 0, 0, 5, 7, 0, false},
+                          {0, 17, 2753, 2790, 7, 0, true}, {0, 17, 2753, 2790, 1, 0, true},
+                          {3233, 17, 2753, 2790, 7, 65, false}};
+    int edge_fail = 0;
+    for (const Edge &x : edges) {
+        run(tb, x.n, x.e, x.d, x.c, x.r);
+        if (!tb->done || tb->m != x.m || tb->error != x.error) {
+            edge_fail++;
+            printf("  n=%u d=%u c=%u r=%u: m=%u error=%d, expected m=%u error=%d\n", x.n, x.d, x.c, x.r, tb->m,
+                   tb->error, x.m, x.error);
+        }
+    }
+    printf("RSA Blind edge cases (n=1, n=0 -> error, then a normal run): %s\n", edge_fail ? "FAIL" : "PASS");
+    all_pass &= edge_fail == 0;
+
     // 3. Latency must not depend on d (only timing is checked here, not the value)
     const uint32_t ds[] = {1, 2753, 0x80000000u, 0xffffffffu, 0x55555555u};
     int first = -1;

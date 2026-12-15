@@ -64,6 +64,8 @@ timing. CPRE 5810 (Iowa State) term project.
 make            # build every design
 make test       # build, then run every testbench; exits non-zero at the end if any failed
 make tvla       # simulated first-order side-channel leakage test (TVLA) of the AES variants
+make cpa_traces # record simulated AES power traces (Verilator image) -> build/cpa/
+make cpa        # correlation power analysis on them (native numpy) -> results/cpa_aes.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
@@ -143,6 +145,13 @@ make clean
   from one `asm` statement (`ISE_NTT_BF8`) so they go back to back. In `_prof` builds, every helper
   called per element must be in `PROF_FLAGS`' exclude list, which matches by *substring*: name ISE
   helpers `nttise_*`/`ise_kc_*` (`ise_mont` would also hide `pointwise_montgomery`).
+- `make cpa` is the attack (beads epic `fpga-3qk`: every countermeasure gets a working attack on the
+  naive design and the same attack failing on the protected one). `testbenches/cpa_aes.cpp` records
+  the per-cycle sum of internal Hamming distances (+ Gaussian noise) using `testbenches/sca_trace.h`
+  (shared with TVLA); `scripts/cpa_aes.py` runs last-round HD, first-round HD and single-bit DPA and
+  counts success only if the recovered key encrypts recorded plaintexts under OpenSSL. A protected
+  design's "fail" needs a positive control the same attack breaks (`aes_mask_fixed`), or it may only
+  mean the model does not fit the design.
 - `make tvla` is the side-channel check: fixed-vs-random t-test on per-cycle Hamming distance of
   every internal signal (`--public-flat-rw` builds in `obj_dir_tvla_*`). Each variant has an
   expected result in `TVLA_VARIANTS`; `aes_basic` and fixed-mask `aes_mask` are positive controls

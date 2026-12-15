@@ -6,7 +6,7 @@ This subdirectory features a collection of Verilog scripts corresponding to vari
 
 - `aes_basic.v` - Standard AES-128, serial architecture, one round per cycle
 - `aes_mask.v` - AES-128 with first-order Boolean masking by masked S-box table recomputation: 16-bit `mask` input (m, m'), 256-cycle table build plus 20 cycles of rounds (276 cycles total); registers are zeroed between masked values to avoid Hamming-distance leakage; the table uses 16 block RAMs. The key schedule is not masked
-- `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel). The fake encryption (of the plaintext under a fresh random fake key) adds switching noise but does not remove the real datapath's leakage, so it only raises the number of traces a real attack needs (see Side-channel assessment)
+- `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel). The fake encryption (of the plaintext under a fresh random fake key) adds switching noise but does not remove the real datapath's leakage: a correlation attack still recovers the key with about 1.6x the traces (see Side-channel assessment)
 - `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree. Lane B runs one cycle behind lane A, so a global clock glitch hits different rounds in the two lanes and is detected too (12 cycles). Not detected: faults on the inputs before capture, or two separate faults timed to hit the same round in both lanes
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)
 - `rsa_ladder.v` - RSA decryption c^d mod n with a Montgomery ladder for SPA resistance (33 cycles for any d)
@@ -41,6 +41,25 @@ The RSA designs are not included: their single-cycle 64-bit `%` operators do not
 | `aes_fault` | 2,327 | 885 | leak (not a side-channel countermeasure) |
 
 Removing the register zeroing from `aes_mask` makes its `state` register leak at |t| up to 150, so the test does detect Hamming-distance leakage between masked values.
+
+### Key recovery (CPA)
+TVLA shows that something leaks; it does not show an attack works. `make cpa_traces` (Verilator) records simulated power traces: per cycle, the total number of bits that changed in all of the core's internal signals, plus Gaussian noise of standard deviation sigma bit flips. Each trace encrypts a random plaintext under one secret key, with fresh masks and fake keys. `make cpa` then attacks them with three standard correlation attacks: last-round Hamming distance, first-round S-box-output Hamming distance, and single-bit DPA on the first-round S-box outputs. The key counts as recovered only if it encrypts recorded plaintexts to their ciphertexts under OpenSSL. Results (`results/cpa_aes.md`):
+
+| design | sigma | key recovered | traces to disclosure |
+|---|---|---|---|
+| `aes_basic` | 0 | yes | 881 |
+| `aes_basic` | 64 | yes | 2,688 |
+| `aes_hiding` | 0 | yes | 1,376 |
+| `aes_hiding` | 64 | yes | 2,688 |
+| `aes_fault` | 0 | yes | 1,376 |
+| `aes_mask`, same mask every trace (control) | 0 | yes | 12,815 |
+| `aes_mask`, fresh masks | 0 | **no**, at 200,000 traces | - |
+
+Each cycle already carries about 50 bit flips of algorithmic noise from the rest of the datapath. Traces to disclosure are checkpoints about 25% apart.
+
+- **Masking works** against these first-order attacks. The fixed-mask control is broken by the single-bit attack, so the masked design's result comes from the fresh masks, not from an attack model that does not fit the design.
+- **Hiding buys little.** The fake datapath adds switching that does not depend on the real key. That raises the noiseless trace count by about 1.6x, and with measurement noise it disappears within the checkpoint resolution.
+- **Fault detection is not a side-channel countermeasure.** `aes_fault` falls like `aes_basic`.
 
 What this does not show:
 - Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
@@ -123,6 +142,8 @@ This configuration assumes that you have Verilator installed somewhere on PATH. 
 make            # Build all designs
 make test       # Build and run all functional tests
 make tvla       # Simulated side-channel leakage test of the AES variants
+make cpa_traces # Simulated AES power traces (Verilator)
+make cpa        # Correlation power analysis key recovery on them (Python numpy, cryptography)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```

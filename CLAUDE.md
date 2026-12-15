@@ -32,6 +32,7 @@ timing. CPRE 5810 (Iowa State) term project.
 ```bash
 make            # build every design
 make test       # build, then run every testbench; exits non-zero at the end if any failed
+make tvla       # simulated first-order side-channel leakage test (TVLA) of the AES variants
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
 make aes_vectors     # testbenches/aes_vectors.h (Python cryptography / OpenSSL)
@@ -91,7 +92,13 @@ make clean
   second lane) is dead code to Yosys. Mark it `(* keep *)`/`keep_hierarchy`, and add its minimum
   FF count to `COUNTERMEASURE_FF` in `scripts/synth_report.py`, which fails `make synth_report` if it was removed.
 - Masks (`aes_mask`), fake keys (`aes_hiding`) and `rand_r` (`rsa_blind`) come from the
-  testbench and are fixed constants. The designs have no RNG.
+  testbench. The designs have no RNG. The functional testbenches use fixed constants; `make tvla`
+  (`testbenches/tvla_aes.cpp`) draws fresh ones per trace, as a TRNG would.
+- `make tvla` is the side-channel check: fixed-vs-random t-test on per-cycle Hamming distance of
+  every internal signal (`--public-flat-rw` builds in `obj_dir_tvla_*`). Each variant has an
+  expected result in `TVLA_VARIANTS`; `aes_basic` and fixed-mask `aes_mask` are positive controls
+  that must leak. Run it after any change to `aes_mask`. A noiseless, glitch-free, first-order
+  model: passing it is necessary, not sufficient.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
 ## Beads Issue Tracker

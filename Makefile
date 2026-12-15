@@ -29,7 +29,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
 
@@ -120,6 +120,30 @@ test: all
 	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; \
 	echo "All testbenches passed."
 
+# Simulated first-order leakage assessment (TVLA) of the AES variants, beads fpga-aq3.
+# Separate builds: --public-flat-rw exposes every internal signal to the harness (keeping
+# them all public makes Verilator see a bit-level false loop in aes_key_step: UNOPTFLAT).
+# Each entry is build:design:define:expected result. aes_basic, and aes_mask with the same
+# mask on every trace, are positive controls: the test must find their leakage.
+TVLA_VARIANTS = aes_basic:aes_basic:TVLA_BASIC:leak aes_mask:aes_mask:TVLA_MASK:clean \
+	aes_mask_fixed:aes_mask:TVLA_FIXED_MASK:leak \
+	aes_hiding:aes_hiding:TVLA_HIDING:leak aes_fault:aes_fault:TVLA_FAULT:leak
+TVLA_DIRS = obj_dir_tvla_aes_basic obj_dir_tvla_aes_mask obj_dir_tvla_aes_mask_fixed \
+	obj_dir_tvla_aes_hiding obj_dir_tvla_aes_fault
+TVLA_TRACES ?= 20000
+tvla:
+	@failed=""; \
+	for v in $(TVLA_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); b=$$1; d=$$2; def=$$3; exp=$$4; \
+		$(VERILATOR) $(VFLAGS) --public-flat-rw -Wno-UNOPTFLAT --top-module aes --Mdir obj_dir_tvla_$$b \
+			-CFLAGS -D$$def -o Vtvla \
+			./designs/$$d.v ./designs/aes_common.v ./testbenches/tvla_aes.cpp > /dev/null || exit 1; \
+		./obj_dir_tvla_$$b/Vtvla $$exp $(TVLA_TRACES) || failed="$$failed $$b"; \
+		echo ""; \
+	done; \
+	if [ -n "$$failed" ]; then echo "TVLA FAILED:$$failed"; exit 1; fi; \
+	echo "TVLA: every variant matched its expected result."
+
 # Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
 synth: $(SYNTH_TARGETS)
 
@@ -164,4 +188,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR)
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(TVLA_DIRS)

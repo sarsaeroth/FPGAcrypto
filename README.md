@@ -1,12 +1,12 @@
 # FPGAcrypto
-FPGAcrypto is a collection of scripts for testing secure computation of cryptographic algorithms on FPGA accelerators by generating Verilog code which is converted to C++ and compiled to binary format using Verilator, and then benchmarked using gem5. This repository was created as part of a term project for CPRE 5810, Computer Hardware Architecture, at Iowa State University.
+FPGAcrypto is a collection of scripts for testing secure computation of cryptographic algorithms on FPGA accelerators by writing Verilog designs, verifying them in Verilator, measuring simulated side-channel leakage, and synthesizing them for an FPGA with open-source tools. This repository was created as part of a term project for CPRE 5810, Computer Hardware Architecture, at Iowa State University.
 
 ## Designs
 This subdirectory features a collection of Verilog scripts corresponding to various cryptographic design implementations, as well as a basic example script at `example.v`. These scripts are converted to C++ by Verilator.
 
 - `aes_basic.v` - Standard AES-128, serial architecture, one round per cycle
 - `aes_mask.v` - AES-128 with first-order Boolean masking by masked S-box table recomputation: 16-bit `mask` input (m, m'), 256-cycle table build plus 20 cycles of rounds (276 cycles total); registers are zeroed between masked values to avoid Hamming-distance leakage; the table uses 16 block RAMs. The key schedule is not masked
-- `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel) for CPA resistance
+- `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel). The fake encryption (of the plaintext under a fresh random fake key) adds switching noise but does not remove the real datapath's leakage, so it only raises the number of traces a real attack needs (see Side-channel assessment)
 - `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree (11 cycles). Detects any single-lane fault; identical faults in both lanes are not detected
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)
 - `rsa_ladder.v` - RSA decryption c^d mod n with a Montgomery ladder for SPA resistance (33 cycles for any d)
@@ -28,8 +28,27 @@ make synth_report      # writes results/synth_ecp5.md
 
 The RSA designs are not included: their single-cycle 64-bit `%` operators do not synthesize in reasonable time.
 
+## Side-channel assessment
+`make tvla` runs a simulated first-order leakage test (TVLA: fixed-vs-random Welch t-test, Goodwill et al. 2011) on every AES variant. Each cycle, the number of bits that changed in each internal signal (registers, nets and memories) is one sample point; this is a noiseless Hamming-distance power model. Traces use the FIPS-197 key, with either the fixed FIPS plaintext or a random one, and fresh random masks / fake keys for every trace (the designs have no RNG, so the harness supplies the randomness). A point leaks if |t| > 4.5 in both of two independent halves of the traces. Results with 20,000 traces:
+
+| design | sample points | leaking | expected |
+|---|---|---|---|
+| `aes_basic` | 828 | 415 | leak (positive control) |
+| `aes_mask`, fresh masks | 15,512 | 0 | clean |
+| `aes_mask`, same mask every trace | 15,512 | 247 | leak (positive control) |
+| `aes_hiding` | 1,620 | 422 | leak |
+| `aes_fault` | 1,980 | 883 | leak (not a side-channel countermeasure) |
+
+Removing the register zeroing from `aes_mask` makes its `state` register leak at |t| up to 150, so the test does detect Hamming-distance leakage between masked values.
+
+What this does not show:
+- Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
+- Glitches. Verilator evaluates settled values, but FPGA logic glitches can combine masked values. A noiseless simulation also cannot measure the benefit of hiding, which works by adding noise.
+- The interface. The window starts after the inputs are applied, and top-level ports are not sample points: every variant receives an unmasked plaintext and returns the ciphertext, which the test would trivially flag.
+- RSA. The RSA designs are not assessed yet.
+
 ## Configs
-This subdirectory features a collection of various gem5 configuration scripts that can be used to simulate a workload on an appropriate FPGA mockup and obtain timing side-channel data.
+`configs/fpga_config.py` runs a binary on a gem5 TimingSimpleCPU (SE mode). `make sim` runs the Verilator testbench binaries this way, so it measures how long the *simulator* takes on a 200MHz in-order x86 CPU, not the hardware: it is not FPGA timing and not side-channel data. Hardware latency comes from synthesis (above); leakage from `make tvla` (above). The planned use of gem5 is the software side of the PQC work, with the accelerators modelled as custom instructions.
 
 ## Running
 This configuration assumes that you have Verilator installed somewhere on PATH. This can be done with an appropriate package manager, such as `sudo apt install verilator`, though you can also clone the repository and compile from source yourself. A Makefile is provided for convenience:
@@ -37,6 +56,7 @@ This configuration assumes that you have Verilator installed somewhere on PATH. 
 ```bash
 make            # Build all designs
 make test       # Build and run all functional tests
+make tvla       # Simulated side-channel leakage test of the AES variants
 make sim        # Run all designs through gem5 (requires gem5)
 make clean      # Remove build artifacts
 ```

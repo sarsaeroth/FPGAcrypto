@@ -86,6 +86,8 @@ make clean
   Constant-time designs must check that every random/vector run takes exactly `n` cycles (AES:
   `aes_check_vectors` compares against the FIPS run). Data-dependent designs (`rsa_basic`, and
   `rsa_blind`, which varies with n, e and r but not d) print `CYCLES <design> <min> <max>`.
+  A pipelined core also prints `ISSUE <design> <n>` (cycles between accepted inputs), but only
+  if its testbench checks that rate; without it the issue interval is the latency.
 - Check every RTL change against an independent reference (Python `pow()`, `hashlib`,
   `cryptography`/OpenSSL), not only the single built-in vector. AES testbenches use
   `testbenches/aes_tb_common.h` + `aes_vectors.h` (`make aes_vectors`): 64 OpenSSL vectors,
@@ -99,6 +101,8 @@ make clean
 - Keep hardware timing and system timing separate (`fpga-9dd`). Hardware latency is RTL
   cycles from the testbench divided by f_max from synthesis. gem5 is for the *software*
   workload, with accelerators modelled as custom instructions using those RTL cycle counts.
+  The hand-off is `results/hw_latency.json` (from `make synth_report`): per core, RTL cycles, issue
+  interval, f_max, and CPU cycles under the same-clock and own-clock models. gem5 models read it.
   `make sim` still runs Verilator binaries under gem5. That measures simulator overhead, not
   the design, so never report it as hardware or side-channel timing.
 - `aes_mask` takes `mask[7:0]` = S-box input mask m and `mask[15:8]` = output mask m', and

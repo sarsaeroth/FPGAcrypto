@@ -1,0 +1,117 @@
+{
+  "cpu_mhz": 1000.0,
+  "units": {
+    "aes_basic": {
+      "fmax_mhz": 96.92,
+      "cycles_min": 11,
+      "cycles_max": 11,
+      "issue_interval": 11,
+      "ns_min": 113.5,
+      "ns_max": 113.5,
+      "same_clock": {
+        "latency": 11,
+        "issue": 11
+      },
+      "own_clock": {
+        "latency": 114,
+        "issue": 114
+      }
+    },
+    "aes_fault": {
+      "fmax_mhz": 52.38,
+      "cycles_min": 12,
+      "cycles_max": 12,
+      "issue_interval": 12,
+      "ns_min": 229.1,
+      "ns_max": 229.1,
+      "same_clock": {
+        "latency": 12,
+        "issue": 12
+      },
+      "own_clock": {
+        "latency": 230,
+        "issue": 230
+      }
+    },
+    "aes_hiding": {
+      "fmax_mhz": 86.94,
+      "cycles_min": 11,
+      "cycles_max": 11,
+      "issue_interval": 11,
+      "ns_min": 126.5,
+      "ns_max": 126.5,
+      "same_clock": {
+        "latency": 11,
+        "issue": 11
+      },
+      "own_clock": {
+        "latency": 127,
+        "issue": 127
+      }
+    },
+    "aes_mask": {
+      "fmax_mhz": 82.43,
+      "cycles_min": 276,
+      "cycles_max": 276,
+      "issue_interval": 276,
+      "ns_min": 3348.2,
+      "ns_max": 3348.2,
+      "same_clock": {
+        "latency": 276,
+        "issue": 276
+      },
+      "own_clock": {
+        "latency": 3349,
+        "issue": 3349
+      }
+    },
+    "keccak": {
+      "fmax_mhz": 119.43,
+      "cycles_min": 24,
+      "cycles_max": 24,
+      "issue_interval": 24,
+      "ns_min": 201.0,
+      "ns_max": 201.0,
+      "same_clock": {
+        "latency": 24,
+        "issue": 24
+      },
+      "own_clock": {
+        "latency": 201,
+        "issue": 201
+      }
+    },
+    "ntt_mldsa": {
+      "fmax_mhz": 55.31,
+      "cycles_min": 4,
+      "cycles_max": 4,
+      "issue_interval": 1,
+      "ns_min": 72.3,
+      "ns_max": 72.3,
+      "same_clock": {
+        "latency": 4,
+        "issue": 1
+      },
+      "own_clock": {
+        "latency": 73,
+        "issue": 19
+      }
+    },
+    "ntt_mlkem": {
+      "fmax_mhz": 69.06,
+      "cycles_min": 4,
+      "cycles_max": 4,
+      "issue_interval": 1,
+      "ns_min": 57.9,
+      "ns_max": 57.9,
+      "same_clock": {
+        "latency": 4,
+        "issue": 1
+      },
+      "own_clock": {
+        "latency": 58,
+        "issue": 15
+      }
+    }
+  }
+}

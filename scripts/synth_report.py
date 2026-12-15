@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
 """Summarize ECP5 synthesis results, plus hardware latency where cycle counts are known.
 
-Usage: synth_report.py SYNTH_DIR [TEST_LOG] > results/synth_ecp5.md
+Usage: synth_report.py SYNTH_DIR [TEST_LOG] [--json OUT] [--cpu-mhz F] > results/synth_ecp5.md
 
 SYNTH_DIR holds the *.report.json files from scripts/synth_ecp5.sh.
 TEST_LOG (optional) is `make test` output. Lines of the form
 "CYCLES <name> <n>" give each design's start->done latency in cycles, and the
-hardware latency is then n / f_max.
+hardware latency is then n / f_max. "ISSUE <name> <n>" gives the issue interval of a
+pipelined core (cycles between accepted inputs, checked by its testbench); without one,
+the core is busy for its whole latency.
+
+This is the hardware layer of the timing method (beads fpga-9dd). --json writes the
+same numbers, plus their cost in CPU cycles at --cpu-mhz under two coupling models,
+for the gem5 custom-instruction models to read, so gem5 never times RTL itself.
 
 It also checks that each countermeasure survived synthesis (COUNTERMEASURE_FF) and
 exits non-zero if one did not, after printing the table. A countermeasure whose logic
 never reaches an output (a fake datapath, a duplicate lane) is dead code to Yosys and
 can be deleted without any simulation test noticing (beads fpga-r9q).
 """
+import argparse
 import json
+import math
 import pathlib
 import re
 import sys
@@ -33,19 +41,36 @@ RESOURCES = [
 ]
 
 
+def cpu_cycles(hw_cycles, fmax_mhz, cpu_mhz):
+    """CPU cycles covering hw_cycles of a core clocked at fmax_mhz."""
+    return math.ceil(hw_cycles * cpu_mhz / fmax_mhz - 1e-9)
+
+
 def main():
-    synth_dir = pathlib.Path(sys.argv[1])
+    ap = argparse.ArgumentParser()
+    ap.add_argument("synth_dir", type=pathlib.Path)
+    ap.add_argument("test_log", type=pathlib.Path, nargs="?")
+    ap.add_argument("--json", type=pathlib.Path, help="write per-design latency for gem5 here")
+    ap.add_argument("--cpu-mhz", type=float, default=1000.0,
+                    help="CPU clock for the CPU-cycle columns (configs/riscv_se.py default: 1 GHz)")
+    args = ap.parse_args()
+    synth_dir = args.synth_dir
     cycles = {}
-    if len(sys.argv) > 2:
-        for line in pathlib.Path(sys.argv[2]).read_text().splitlines():
+    issue = {}
+    if args.test_log:
+        for line in args.test_log.read_text().splitlines():
             # "CYCLES <name> <n>", or "CYCLES <name> <min> <max>" for data-dependent latency
             m = re.match(r"CYCLES (\S+) (\d+)(?: (\d+))?\s*$", line.strip())
             if m:
                 lo = int(m.group(2))
                 cycles[m.group(1)] = (lo, int(m.group(3)) if m.group(3) else lo)
+            m = re.match(r"ISSUE (\S+) (\d+)\s*$", line.strip())
+            if m:
+                issue[m.group(1)] = int(m.group(2))
 
     rows = []
     ffs = {}
+    units = {}
     for rep in sorted(synth_dir.glob("*.report.json")):
         name = rep.name[: -len(".report.json")]
         r = json.loads(rep.read_text())
@@ -54,6 +79,20 @@ def main():
         cells = [str(util.get(k, {}).get("used", 0)) for k, _ in RESOURCES]
         ffs[name] = util.get("TRELLIS_FF", {}).get("used", 0)
         n = cycles.get(name)
+        if n is not None and fmax:
+            lo, hi = n
+            ii = issue.get(name, hi)
+            units[name] = {
+                "fmax_mhz": round(fmax, 2),
+                "cycles_min": lo,
+                "cycles_max": hi,
+                "issue_interval": ii,
+                "ns_min": round(lo / fmax * 1000, 1),
+                "ns_max": round(hi / fmax * 1000, 1),
+                "same_clock": {"latency": hi, "issue": ii},
+                "own_clock": {"latency": cpu_cycles(hi, fmax, args.cpu_mhz),
+                              "issue": cpu_cycles(ii, fmax, args.cpu_mhz)},
+            }
         if n is not None:
             lo, hi = n
             span = str(lo) if lo == hi else f"{lo}-{hi}"
@@ -81,8 +120,32 @@ def main():
         print(row)
     print(f"\nThe LFE5U-85F has {lut_total:,} LUT4s. Latency is in cycles from `start` "
           "to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "
-          "\"see note\" means the testbench does not report a fixed latency yet (beads fpga-l8n). "
+          "\"see note\" means no `CYCLES` line was found for that design. "
           "For rsa_basic and rsa_blind the latency depends on the data by design.")
+
+    if units:
+        mhz = args.cpu_mhz
+        print(f"\n## Cost as a custom instruction on a {mhz:g} MHz CPU\n")
+        print("What gem5 should charge for one use of each core (beads fpga-9dd). gem5 never times "
+              "the RTL; it takes these numbers. Two coupling models bracket the cost, and neither "
+              "counts moving operands between registers and the unit:\n")
+        print("- **same clock**: the unit runs at the CPU clock and takes its RTL cycle count. This "
+              "is the ASIC / hard-macro view; it assumes the logic would close timing at the CPU "
+              "clock without extra pipeline stages, which these ECP5 results do not show.")
+        print(f"- **own clock**: the unit runs at its ECP5 f_max, so its latency in ns is rounded "
+              f"up to whole {mhz:g} MHz CPU cycles. This is an FPGA soft accelerator beside a "
+              "fast core, ignoring clock-crossing cost.\n")
+        print("Issue interval is the number of cycles before the unit accepts its next input: 1 for "
+              "the pipelined NTT butterfly (checked by its testbench), the full latency for the "
+              "others. For data-dependent cores the worst case is used.\n")
+        print("| design | RTL cycles | issue interval | same clock: latency / issue | own clock: latency / issue |")
+        print("|---|---|---|---|---|")
+        for name, u in sorted(units.items()):
+            print(f"| {name} | {u['cycles_max']} | {u['issue_interval']} | "
+                  f"{u['same_clock']['latency']} / {u['same_clock']['issue']} | "
+                  f"{u['own_clock']['latency']} / {u['own_clock']['issue']} |")
+    if args.json:
+        args.json.write_text(json.dumps({"cpu_mhz": args.cpu_mhz, "units": units}, indent=2) + "\n")
 
     failed = []
     if "aes_basic" in ffs:

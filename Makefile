@@ -190,7 +190,7 @@ synth_ntt_mldsa:  ; $(SYNTH) ntt_mldsa ntt_bf_reg "designs/ntt_bf.v designs/synt
 synth_report:
 	mkdir -p build results
 	@$(MAKE) -s test > build/test.log 2>&1 || { echo "make test failed, so no report was written; see build/test.log" >&2; exit 1; }
-	python3 scripts/synth_report.py build/synth build/test.log > results/synth_ecp5.md
+	python3 scripts/synth_report.py build/synth build/test.log --json results/hw_latency.json > results/synth_ecp5.md
 	@cat results/synth_ecp5.md
 
 sim: all

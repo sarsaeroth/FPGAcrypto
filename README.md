@@ -59,8 +59,15 @@ make pqc_gem5    # cycles and per-function profile on gem5 RISC-V -> results/pqc
 
 On gem5's in-order MinorCPU at 1 GHz (`results/pqc_baseline_gem5.md`), ML-KEM-768 takes about 0.80 / 0.95 / 1.17 million cycles for key generation / encapsulation / decapsulation, and ML-DSA-65 about 2.4 / 7.0 / 2.5 million for key generation / signing / verification. Keccak-f[1600] and the NTT with its pointwise multiplication account for 84-88% of the cycles in every operation. Keccak alone is 29-46% of ML-KEM and 54-67% of ML-DSA key generation and verification. One Keccak-f[1600] permutation costs about 7,700 cycles in software, against 24 cycles for `designs/keccak.v`. One ML-KEM NTT costs about 25,600 cycles, against 896 butterflies at one per cycle for `designs/ntt_bf.v`. Those comparisons leave out moving data between the CPU and an accelerator, which the custom-instruction model (beads `fpga-q3u`) has to add.
 
-## Configs
-`configs/fpga_config.py` runs a binary on a gem5 TimingSimpleCPU (SE mode). `make sim` runs the Verilator testbench binaries this way, so it measures how long the *simulator* takes on a 200MHz in-order x86 CPU, not the hardware: it is not FPGA timing and not side-channel data. Hardware latency comes from synthesis (above); leakage from `make tvla` (above). The planned use of gem5 is the software side of the PQC work, with the accelerators modelled as custom instructions.
+## Timing method
+Hardware timing and system timing are measured separately and never mixed:
+
+1. **Hardware**: a core's latency is its cycle count from `start` to `ready`/`done`, which its testbench measures and prints as `CYCLES`, divided by f_max from synthesis. `make synth_report` joins the two into `results/synth_ecp5.md`, and writes the same numbers to `results/hw_latency.json`.
+2. **System**: gem5 runs the *software* (the PQC reference code), with each accelerator modelled as a custom instruction whose latency and issue interval come from `results/hw_latency.json`. gem5 never times the RTL itself.
+
+A custom instruction costs a different number of CPU cycles depending on how the unit is clocked, so the report gives two bounds at 1 GHz. **Same clock** charges the RTL cycle count, as if the unit closed timing at the CPU clock (an ASIC view, optimistic for these designs). **Own clock** runs the unit at its ECP5 f_max and rounds its latency up to whole CPU cycles (an FPGA soft accelerator). Keccak-f[1600] costs 24 or 201 CPU cycles under the two models, against about 7,700 in software. Neither model counts moving operands into the unit yet.
+
+`configs/fpga_config.py` runs a binary on a gem5 TimingSimpleCPU (SE mode). `make sim` runs the Verilator testbench binaries this way, so it measures how long the *simulator* takes on a 200MHz in-order x86 CPU, not the hardware: it is not FPGA timing and not side-channel data (beads `fpga-d5e` replaces it). Leakage comes from `make tvla` (above).
 
 ## Running
 This configuration assumes that you have Verilator installed somewhere on PATH. This can be done with an appropriate package manager, such as `sudo apt install verilator`, though you can also clone the repository and compile from source yourself. A Makefile is provided for convenience:
@@ -69,7 +76,7 @@ This configuration assumes that you have Verilator installed somewhere on PATH. 
 make            # Build all designs
 make test       # Build and run all functional tests
 make tvla       # Simulated side-channel leakage test of the AES variants
-make sim        # Run all designs through gem5 (requires gem5)
+make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```
 
@@ -83,4 +90,4 @@ docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /g
     ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j$(nproc) --ignore-style
 ```
 
-You can also run designs manually with `./obj_dir/Vaes_basic` or through gem5 with `./gem5/build/X86/gem5.opt configs/fpga_config.py ./obj_dir/Vaes_basic`. Use `--cpu-clock` to experiment with different FPGA frequencies (default: 200MHz).
+You can also run designs manually with `./obj_dir/Vaes_basic`. Running one under gem5 (`./gem5/build/X86/gem5.opt configs/fpga_config.py ./obj_dir/Vaes_basic`) only times the simulator, and its `--cpu-clock` is the simulated x86 CPU's clock, not an FPGA frequency.

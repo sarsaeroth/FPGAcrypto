@@ -154,6 +154,8 @@ int main(int argc, char **argv) {
     all_pass &= f3 == 0;
 
     printf("CYCLES %s %d\n", kName, kLatency);
+    // Issue interval: the streaming test (section 2) checks one new butterfly per cycle.
+    printf("ISSUE %s 1\n", kName);
     printf("NTT q=%llu overall: %s\n", (unsigned long long)Q, all_pass ? "PASS" : "FAIL");
     delete tb;
     return all_pass ? 0 : 1;

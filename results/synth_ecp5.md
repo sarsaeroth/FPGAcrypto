@@ -12,7 +12,26 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | ntt_mldsa | 55.3 | 888 | 380 | 13 | 0 | 4 | 72.3 |
 | ntt_mlkem | 69.1 | 368 | 204 | 4 | 0 | 4 | 57.9 |
 
-The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "see note" means the testbench does not report a fixed latency yet (beads fpga-l8n). For rsa_basic and rsa_blind the latency depends on the data by design.
+The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "see note" means no `CYCLES` line was found for that design. For rsa_basic and rsa_blind the latency depends on the data by design.
+
+## Cost as a custom instruction on a 1000 MHz CPU
+
+What gem5 should charge for one use of each core (beads fpga-9dd). gem5 never times the RTL; it takes these numbers. Two coupling models bracket the cost, and neither counts moving operands between registers and the unit:
+
+- **same clock**: the unit runs at the CPU clock and takes its RTL cycle count. This is the ASIC / hard-macro view; it assumes the logic would close timing at the CPU clock without extra pipeline stages, which these ECP5 results do not show.
+- **own clock**: the unit runs at its ECP5 f_max, so its latency in ns is rounded up to whole 1000 MHz CPU cycles. This is an FPGA soft accelerator beside a fast core, ignoring clock-crossing cost.
+
+Issue interval is the number of cycles before the unit accepts its next input: 1 for the pipelined NTT butterfly (checked by its testbench), the full latency for the others. For data-dependent cores the worst case is used.
+
+| design | RTL cycles | issue interval | same clock: latency / issue | own clock: latency / issue |
+|---|---|---|---|---|
+| aes_basic | 11 | 11 | 11 / 11 | 114 / 114 |
+| aes_fault | 12 | 12 | 12 / 12 | 230 / 230 |
+| aes_hiding | 11 | 11 | 11 / 11 | 127 / 127 |
+| aes_mask | 276 | 276 | 276 / 276 | 3349 / 3349 |
+| keccak | 24 | 24 | 24 / 24 | 201 / 201 |
+| ntt_mldsa | 4 | 1 | 4 / 1 | 73 / 19 |
+| ntt_mlkem | 4 | 1 | 4 / 1 | 58 / 15 |
 
 ## Countermeasure survival checks
 

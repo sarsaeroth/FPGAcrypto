@@ -63,13 +63,12 @@ make clean      # Remove build artifacts
 
 Individual designs can be built with `make aes_basic`, `make aes_mask`, `make rsa_ladder`, etc.
 
-For gem5 simulation, you will need to build gem5 first:
+gem5 is a submodule (github.com/gem5/gem5, v26.0.0.0). Fetch it, then build it, for example in gem5's own Docker build image (RISCV for the PQC baseline, X86 for `make sim`; each takes about an hour):
 
 ```bash
-cd gem5
-scons build/X86/gem5.opt -j$(nproc)
-cd ..
-make sim
+git submodule update --init --depth 1 gem5
+docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5 \
+    ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j$(nproc) --ignore-style
 ```
 
 You can also run designs manually with `./obj_dir/Vaes_basic` or through gem5 with `./gem5/build/X86/gem5.opt configs/fpga_config.py ./obj_dir/Vaes_basic`. Use `--cpu-clock` to experiment with different FPGA frequencies (default: 200MHz).

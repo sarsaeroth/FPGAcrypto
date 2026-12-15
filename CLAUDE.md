@@ -24,8 +24,12 @@ timing. CPRE 5810 (Iowa State) term project.
 - `testbenches/*.cpp`: one Verilator C++ harness per design. Each prints PASS/FAIL and
   returns 0 on pass, 1 on fail.
 - `configs/fpga_config.py`: gem5 SE config (TimingSimpleCPU, DDR3, `--cpu-clock`, default 200MHz).
-- `gem5/`: git submodule. It is usually **not** initialized, so `make sim` needs
-  `git submodule update --init` and a built `gem5/build/X86/gem5.opt` first.
+- `gem5/`: git submodule, github.com/gem5/gem5 at v26.0.0.0. Fetch it shallow
+  (`git submodule update --init --depth 1 gem5`), then build in the gem5 Docker image:
+  `docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5
+  ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j10 --ignore-style`
+  (about an hour; X86 likewise for `make sim`). The binary links that image's libpython, so run it
+  in the same image.
 
 ## Build and test
 

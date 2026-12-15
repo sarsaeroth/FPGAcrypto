@@ -13,8 +13,9 @@ most plausibly extend. TimingSimpleCPU is one instruction per cycle plus memory 
 --ise same|own runs a binary built for the PQC instruction-set extension (sw/pqc/ise.h,
 beads fpga-q3u) on gem5 patched with patches/gem5-pqc-ise.patch. The Keccak and NTT units
 become MinorCPU functional units whose latency and issue interval come from
-results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-ntt picks
-the NTT core (ntt_mlkem or ntt_mldsa). Only MinorCPU is allowed: the simple CPUs ignore
+results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-set picks
+the NTT cores' modulus (mlkem or mldsa). Moving a Keccak lane or an NTT coefficient pair
+takes one cycle of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore
 functional-unit latency, and O3 would execute the Keccak unit's hidden-state instructions
 out of order.
 """
@@ -38,7 +39,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--cpu", choices=sorted(CPUS), default="minor")
 parser.add_argument("--clock", default="1GHz")
 parser.add_argument("--ise", choices=["none", "same", "own"], default="none")
-parser.add_argument("--ise-ntt", choices=["ntt_mlkem", "ntt_mldsa"])
+parser.add_argument("--ise-set", choices=["mlkem", "mldsa"], help="which modulus the NTT units are built for")
 parser.add_argument("--hw-latency", default="results/hw_latency.json")
 parser.add_argument("binary")
 parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -47,8 +48,8 @@ args = parser.parse_args()
 if args.ise != "none":
     if args.cpu != "minor":
         parser.error("--ise needs --cpu minor")
-    if not args.ise_ntt:
-        parser.error("--ise needs --ise-ntt")
+    if not args.ise_set:
+        parser.error("--ise needs --ise-set")
 
 board = SimpleBoard(
     clk_freq=args.clock,
@@ -82,10 +83,19 @@ if args.ise != "none":
     if abs(toFrequency(args.clock) - hw["cpu_mhz"] * 1e6) > 1:
         parser.error(f"{args.hw_latency} is for a {hw['cpu_mhz']} MHz CPU, not {args.clock}")
     units = []
-    for op_class, core in (("PqcKeccak", "keccak"), ("PqcNtt", args.ise_ntt)):
+    # (op class, core, which cost): the operation itself, or one transfer through the core's
+    # host port (io: a Keccak lane, an NTT coefficient pair), which takes one core cycle
+    for op_class, core, what in (
+        ("PqcKeccak", "keccak", "op"),
+        ("PqcKeccakIo", "keccak", "io"),
+        ("PqcNtt", "ntt_" + args.ise_set, "op"),
+        ("PqcNttPoly", "ntt_poly_" + args.ise_set, "op"),
+        ("PqcNttPolyIo", "ntt_poly_" + args.ise_set, "io"),
+    ):
         t = hw["units"][core][args.ise + "_clock"]
-        units.append(MinorFU(opClasses=minorMakeOpClassSet([op_class]), opLat=t["latency"], issueLat=t["issue"]))
-        print(f"ISE {op_class} <- {core} ({args.ise} clock): latency {t['latency']}, issue {t['issue']}")
+        lat, iss = (t["latency"], t["issue"]) if what == "op" else (t["io"], t["io"])
+        units.append(MinorFU(opClasses=minorMakeOpClassSet([op_class]), opLat=lat, issueLat=iss))
+        print(f"ISE {op_class} <- {core} {what} ({args.ise} clock): latency {lat}, issue {iss}")
     for core in board.get_processor().get_cores():
         # MinorDefaultFUPool's units, plus the two accelerators
         core.core.executeFuncUnits = MinorFUPool(funcUnits=[

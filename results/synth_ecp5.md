@@ -11,6 +11,8 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | keccak | 119.4 | 8458 | 1607 | 0 | 0 | 24 | 201.0 |
 | ntt_mldsa | 55.3 | 888 | 380 | 13 | 0 | 4 | 72.3 |
 | ntt_mlkem | 69.1 | 368 | 204 | 4 | 0 | 4 | 57.9 |
+| ntt_poly_mldsa | 52.6 | 1511 | 668 | 13 | 3 | 1073 | 20394.5 |
+| ntt_poly_mlkem | 70.5 | 821 | 426 | 4 | 3 | 939 | 13318.8 |
 
 The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "see note" means no `CYCLES` line was found for that design. For rsa_basic and rsa_blind the latency depends on the data by design.
 
@@ -20,6 +22,8 @@ What gem5 should charge for one use of each core (beads fpga-9dd). gem5 never ti
 
 - **same clock**: the unit runs at the CPU clock and takes its RTL cycle count. This is the ASIC / hard-macro view; it assumes the logic would close timing at the CPU clock without extra pipeline stages, which these ECP5 results do not show.
 - **own clock**: the unit runs at its ECP5 f_max, so its latency in ns is rounded up to whole 1000 MHz CPU cycles. This is an FPGA soft accelerator beside a fast core, ignoring clock-crossing cost.
+
+Moving one operand through a unit's host port (a Keccak lane, an NTT coefficient pair) takes one unit cycle: 1 CPU cycle under same clock, one f_max period rounded up under own clock (`io` in hw_latency.json).
 
 Issue interval is the number of cycles before the unit accepts its next input: 1 for the pipelined NTT butterfly (checked by its testbench), the full latency for the others. For data-dependent cores the worst case is used.
 
@@ -32,6 +36,8 @@ Issue interval is the number of cycles before the unit accepts its next input: 1
 | keccak | 24 | 24 | 24 / 24 | 201 / 201 |
 | ntt_mldsa | 4 | 1 | 4 / 1 | 73 / 19 |
 | ntt_mlkem | 4 | 1 | 4 / 1 | 58 / 15 |
+| ntt_poly_mldsa | 1073 | 1073 | 1073 / 1073 | 20395 / 20395 |
+| ntt_poly_mlkem | 939 | 939 | 939 / 939 | 13319 / 13319 |
 
 ## Countermeasure survival checks
 

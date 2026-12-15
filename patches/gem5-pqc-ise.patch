@@ -1,8 +1,8 @@
 diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
-index 5252e9d..fde3240 100644
+index 5252e9d..8276217 100644
 --- a/src/arch/riscv/isa/decoder.isa
 +++ b/src/arch/riscv/isa/decoder.isa
-@@ -1333,6 +1333,65 @@ decode QUADRANT default Unknown::unknown() {
+@@ -1333,6 +1333,106 @@ decode QUADRANT default Unknown::unknown() {
              }
          }
  
@@ -16,7 +16,7 @@ index 5252e9d..fde3240 100644
 +                            return std::make_shared<IllegalInstFault>(
 +                                "kc.wr lane index >= 25", machInst);
 +                        pqc_ise::keccakLanes[Rs1] = Rs2;
-+                    }});
++                    }}, PqcKeccakIoOp);
 +                    // kc.perm: Keccak-f[1600] on the unit's state
 +                    0x1: kc_perm({{
 +                        pqc_ise::keccakF1600();
@@ -27,7 +27,7 @@ index 5252e9d..fde3240 100644
 +                            return std::make_shared<IllegalInstFault>(
 +                                "kc.rd lane index >= 25", machInst);
 +                        Rd = pqc_ise::keccakLanes[Rs1];
-+                    }});
++                    }}, PqcKeccakIoOp);
 +                }
 +            }
 +            // ntt.bf rd, rs1, rs2: funct7 bit 0 = inverse (GS) mode, bit 1 = ML-DSA modulus
@@ -63,6 +63,47 @@ index 5252e9d..fde3240 100644
 +                    }}, PqcNttOp);
 +                }
 +            }
++            // Polynomial NTT unit (beads fpga-6n1.3). funct7 = op << 2 | dsa << 1 | inverse
++            //   np.wr rs1, rs2: coefficients 2*rs1, 2*rs1+1 <= rs2[31:0], rs2[63:32] (canonical)
++            //   np.rd rd, rs1:  rd <= coefficient 2*rs1 | coefficient 2*rs1+1 << 32
++            //   np.ntt:         forward or inverse transform of the 256 coefficients
++            0x2: decode FUNCT7 {
++                format ROp {
++                    0x0: np_wr_kem({{
++                        if (Rs1 >= 128 || (Rs2 & 0xffffffffULL) >= 3329 || (Rs2 >> 32) >= 3329)
++                            return std::make_shared<IllegalInstFault>(
++                                "np.wr index or coefficient out of range", machInst);
++                        pqc_ise::nttPolyCoef[2 * Rs1] = Rs2 & 0xffffffffULL;
++                        pqc_ise::nttPolyCoef[2 * Rs1 + 1] = Rs2 >> 32;
++                    }}, PqcNttPolyIoOp);
++                    0x2: np_wr_dsa({{
++                        if (Rs1 >= 128 || (Rs2 & 0xffffffffULL) >= 8380417 || (Rs2 >> 32) >= 8380417)
++                            return std::make_shared<IllegalInstFault>(
++                                "np.wr index or coefficient out of range", machInst);
++                        pqc_ise::nttPolyCoef[2 * Rs1] = Rs2 & 0xffffffffULL;
++                        pqc_ise::nttPolyCoef[2 * Rs1 + 1] = Rs2 >> 32;
++                    }}, PqcNttPolyIoOp);
++                    0x4: np_rd({{
++                        if (Rs1 >= 128)
++                            return std::make_shared<IllegalInstFault>(
++                                "np.rd index out of range", machInst);
++                        Rd = pqc_ise::nttPolyCoef[2 * Rs1] |
++                             pqc_ise::nttPolyCoef[2 * Rs1 + 1] << 32;
++                    }}, PqcNttPolyIoOp);
++                    0x8: np_ntt_kem({{
++                        pqc_ise::nttPolyTransform(false, false);
++                    }}, PqcNttPolyOp);
++                    0x9: np_intt_kem({{
++                        pqc_ise::nttPolyTransform(false, true);
++                    }}, PqcNttPolyOp);
++                    0xa: np_ntt_dsa({{
++                        pqc_ise::nttPolyTransform(true, false);
++                    }}, PqcNttPolyOp);
++                    0xb: np_intt_dsa({{
++                        pqc_ise::nttPolyTransform(true, true);
++                    }}, PqcNttPolyOp);
++                }
++            }
 +        }
 +
          0x03: decode FUNCT3 {
@@ -82,10 +123,10 @@ index b4be0e4..feefeb3 100644
  #include <string>
 diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
 new file mode 100644
-index 0000000..ce27d75
+index 0000000..ffab858
 --- /dev/null
 +++ b/src/arch/riscv/pqc_ise.hh
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,171 @@
 +/*
 + * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
 + * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
@@ -192,6 +233,64 @@ index 0000000..ce27d75
 +    return true;
 +}
 +
++// Polynomial-level NTT unit (designs/ntt_poly.v, beads fpga-6n1.3): 256 coefficients of
++// local memory, loaded and read one pair per instruction, and a whole transform per
++// np.ntt. Forward: Cooley-Tukey layers len = 128 .. 2 (ML-KEM, 7 layers) or .. 1 (ML-DSA,
++// 8 layers); inverse: Gentleman-Sande layers in the opposite order, unscaled. The roots
++// are visited in the same order as the RTL's ROM (scripts/gen_ntt_zetas.py).
++inline uint64_t nttPolyCoef[256];
++
++inline uint64_t
++powMod(uint64_t b, uint64_t e, uint64_t q)
++{
++    uint64_t r = 1;
++    b %= q;
++    while (e) {
++        if (e & 1)
++            r = r * b % q;
++        b = b * b % q;
++        e >>= 1;
++    }
++    return r;
++}
++
++inline unsigned
++bitRev(unsigned k, unsigned bits)
++{
++    unsigned r = 0;
++    for (unsigned i = 0; i < bits; i++)
++        r |= ((k >> i) & 1) << (bits - 1 - i);
++    return r;
++}
++
++inline void
++nttPolyTransform(bool dsa, bool inverse)
++{
++    const uint64_t q = dsa ? 8380417 : 3329;
++    const uint64_t root = dsa ? 1753 : 17;
++    const unsigned bits = dsa ? 8 : 7;
++    const unsigned last = (1u << bits) - 1;
++    const int lgLast = dsa ? 0 : 1;
++    unsigned k = 0;  // blocks visited so far = position in the root sequence
++    for (int step = 0; step <= 7 - lgLast; step++) {
++        const int lg = inverse ? lgLast + step : 7 - step;
++        const unsigned len = 1u << lg;
++        for (unsigned blk = 0; blk < (128u >> lg); blk++, k++) {
++            const uint64_t zeta = inverse
++                ? (q - powMod(root, bitRev(last - k, bits), q)) % q
++                : powMod(root, bitRev(k + 1, bits), q);
++            for (unsigned i = 0; i < len; i++) {
++                const unsigned j = (blk << (lg + 1)) + i;
++                uint64_t r;
++                nttButterfly(nttPolyCoef[j] | nttPolyCoef[j + len] << 32, zeta,
++                             (dsa ? 2 : 0) | (inverse ? 1 : 0), r);
++                nttPolyCoef[j] = r & 0xffffffffULL;
++                nttPolyCoef[j + len] = r >> 32;
++            }
++        }
++    }
++}
++
 +} // namespace pqc_ise
 +
 +} // namespace RiscvISA
@@ -200,28 +299,34 @@ index 0000000..ce27d75
 +
 +#endif // __ARCH_RISCV_PQC_ISE_HH__
 diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
-index 704b3b3..8da405d 100644
+index 704b3b3..8ac7e1b 100644
 --- a/src/cpu/FuncUnit.py
 +++ b/src/cpu/FuncUnit.py
-@@ -95,6 +95,8 @@ class OpClass(Enum):
+@@ -95,6 +95,11 @@ class OpClass(Enum):
          "SimdSm3",
          "SimdSm4e",
          "SimdCrc",
 +        "PqcKeccak",
++        "PqcKeccakIo",
 +        "PqcNtt",
++        "PqcNttPoly",
++        "PqcNttPolyIo",
          "SimdPredAlu",
          "SimdDotProd",
          "Matrix",
 diff --git a/src/cpu/op_class.hh b/src/cpu/op_class.hh
-index 0613e55..6dca3f8 100644
+index 0613e55..96f517c 100644
 --- a/src/cpu/op_class.hh
 +++ b/src/cpu/op_class.hh
-@@ -105,6 +105,8 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
+@@ -105,6 +105,11 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
  static const OpClass SimdSm3Op = enums::SimdSm3;
  static const OpClass SimdSm4eOp = enums::SimdSm4e;
  static const OpClass SimdCrcOp = enums::SimdCrc;
 +static const OpClass PqcKeccakOp = enums::PqcKeccak;
++static const OpClass PqcKeccakIoOp = enums::PqcKeccakIo;
 +static const OpClass PqcNttOp = enums::PqcNtt;
++static const OpClass PqcNttPolyOp = enums::PqcNttPoly;
++static const OpClass PqcNttPolyIoOp = enums::PqcNttPolyIo;
  static const OpClass SimdPredAluOp = enums::SimdPredAlu;
  static const OpClass MatrixOp = enums::Matrix;
  static const OpClass MatrixMovOp = enums::MatrixMov;

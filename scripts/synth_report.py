@@ -89,9 +89,12 @@ def main():
                 "issue_interval": ii,
                 "ns_min": round(lo / fmax * 1000, 1),
                 "ns_max": round(hi / fmax * 1000, 1),
-                "same_clock": {"latency": hi, "issue": ii},
+                # io: one transfer through the core's host port (a Keccak lane, a coefficient
+                # pair), which takes one core cycle
+                "same_clock": {"latency": hi, "issue": ii, "io": 1},
                 "own_clock": {"latency": cpu_cycles(hi, fmax, args.cpu_mhz),
-                              "issue": cpu_cycles(ii, fmax, args.cpu_mhz)},
+                              "issue": cpu_cycles(ii, fmax, args.cpu_mhz),
+                              "io": cpu_cycles(1, fmax, args.cpu_mhz)},
             }
         if n is not None:
             lo, hi = n
@@ -135,6 +138,9 @@ def main():
         print(f"- **own clock**: the unit runs at its ECP5 f_max, so its latency in ns is rounded "
               f"up to whole {mhz:g} MHz CPU cycles. This is an FPGA soft accelerator beside a "
               "fast core, ignoring clock-crossing cost.\n")
+        print("Moving one operand through a unit's host port (a Keccak lane, an NTT coefficient pair) "
+              "takes one unit cycle: 1 CPU cycle under same clock, one f_max period rounded up under "
+              "own clock (`io` in hw_latency.json).\n")
         print("Issue interval is the number of cycles before the unit accepts its next input: 1 for "
               "the pipelined NTT butterfly (checked by its testbench), the full latency for the "
               "others. For data-dependent cores the worst case is used.\n")

@@ -12,6 +12,12 @@
  *                                           m bit 0: 0 Cooley-Tukey (a + zeta b, a - zeta b),
  *                                           1 Gentleman-Sande (a + b, (a - b) zeta);
  *                                           m bit 1: 0 q = 3329, 1 q = 8380417.
+ *   np.wr  rs1, rs2    funct3 2, funct7 0|d<<1   polynomial NTT unit (designs/ntt_poly.v):
+ *                                           coefficients 2 rs1, 2 rs1 + 1 = rs2 low, high
+ *                                           (canonical for modulus d)
+ *   np.rd  rd, rs1     funct3 2, funct7 4   rd = coefficient 2 rs1 | coefficient 2 rs1 + 1 << 32
+ *   np.ntt             funct3 2, funct7 8|d<<1|inv  whole forward (inv 0) or unscaled inverse
+ *                                           (inv 1) NTT of the unit's 256 coefficients
  *
  * With -DPQC_ISE_EMU the same operations are plain C, so the conversion code around them
  * can be checked natively against ACVP before running on gem5.
@@ -56,6 +62,22 @@ static inline uint64_t ise_ntt_bf(unsigned m, uint64_t x, uint64_t zeta) {
 #define ISE_NTT_BF8(m, x, z) \
     do { for (unsigned ise_u_ = 0; ise_u_ < 8; ise_u_++) (x)[ise_u_] = ise_ntt_bf((m), (x)[ise_u_], (z)[ise_u_]); } while (0)
 
+/* Polynomial NTT unit: same layer order and roots as designs/ntt_poly.v. */
+extern uint64_t ise_emu_poly[256];
+void ise_emu_poly_ntt(unsigned dsa, unsigned inverse);
+static inline void ise_np_wr(unsigned dsa, uint64_t p, uint64_t v) {
+    const uint64_t q = dsa ? 8380417 : 3329;
+    if (p >= 128 || (v & 0xffffffffu) >= q || (v >> 32) >= q) {
+        fprintf(stderr, "np.wr: index or coefficient out of range\n");
+        abort();
+    }
+    ise_emu_poly[2 * p] = v & 0xffffffffu;
+    ise_emu_poly[2 * p + 1] = v >> 32;
+}
+static inline uint64_t ise_np_rd(uint64_t p) { return ise_emu_poly[2 * p] | ise_emu_poly[2 * p + 1] << 32; }
+#define ISE_NP_WR(dsa, p, v) ise_np_wr((dsa), (p), (v))
+#define ISE_NP_NTT(dsa, inv) ise_emu_poly_ntt((dsa), (inv))
+
 #else /* real instructions */
 
 /* volatile + "memory": the Keccak unit's state is invisible to the compiler, so these
@@ -93,6 +115,18 @@ static inline uint64_t ise_kc_rd(uint64_t i) {
           "+r"((x)[4]), "+r"((x)[5]), "+r"((x)[6]), "+r"((x)[7])                  \
         : "r"((z)[0]), "r"((z)[1]), "r"((z)[2]), "r"((z)[3]),                     \
           "r"((z)[4]), "r"((z)[5]), "r"((z)[6]), "r"((z)[7]), "i"(m))
+
+/* Polynomial NTT unit. np.wr/np.rd are volatile like the Keccak ones: the unit's memory is
+ * invisible to the compiler. */
+#define ISE_NP_WR(dsa, p, v) \
+    __asm__ volatile(".insn r CUSTOM_0, 2, %2, x0, %0, %1" : : "r"(p), "r"(v), "i"((dsa) << 1) : "memory")
+static inline uint64_t ise_np_rd(uint64_t p) {
+    uint64_t v;
+    __asm__ volatile(".insn r CUSTOM_0, 2, 4, %0, %1, x0" : "=r"(v) : "r"(p) : "memory");
+    return v;
+}
+#define ISE_NP_NTT(dsa, inv) \
+    __asm__ volatile(".insn r CUSTOM_0, 2, %0, x0, x0, x0" : : "i"(8 | (dsa) << 1 | (inv)) : "memory")
 
 #endif
 

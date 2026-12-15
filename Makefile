@@ -13,6 +13,8 @@ RSA_BLIND_DIR = obj_dir_blind
 KECCAK_DIR = obj_dir_keccak
 NTT_MLKEM_DIR = obj_dir_ntt_mlkem
 NTT_MLDSA_DIR = obj_dir_ntt_mldsa
+NTT_POLY_MLKEM_DIR = obj_dir_ntt_poly_mlkem
+NTT_POLY_MLDSA_DIR = obj_dir_ntt_poly_mldsa
 
 # ECP5 synthesis (Yosys + nextpnr-ecp5). For the pip-installable YoWASP builds:
 #   make synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ecp5
@@ -20,7 +22,7 @@ YOSYS ?= yosys
 NEXTPNR ?= nextpnr-ecp5
 SYNTH = YOSYS=$(YOSYS) NEXTPNR=$(NEXTPNR) bash scripts/synth_ecp5.sh
 SYNTH_TARGETS = synth_aes_basic synth_aes_mask synth_aes_hiding synth_aes_fault \
-	synth_keccak synth_ntt_mlkem synth_ntt_mldsa
+	synth_keccak synth_ntt_mlkem synth_ntt_mldsa synth_ntt_poly_mlkem synth_ntt_poly_mldsa
 # Not in `make synth`: the RSA designs' single-cycle 64-bit % and / did not finish
 # Yosys synthesis within 30 minutes (beads fpga-s4b). The targets remain for experiments.
 SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
@@ -29,9 +31,9 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
-all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa example
+all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa example
 
 aes_basic:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_BASIC_DIR) \
@@ -92,6 +94,23 @@ ntt_mldsa:
 		-GQ=8380417 -GW=23 -CFLAGS -DNTT_Q=8380417 \
 		./designs/ntt_bf.v ./testbenches/ntt_bf.cpp
 
+# Polynomial-level NTT unit (beads fpga-6n1.3). The testbench links the pq-crystals reference
+# ntt.c/reduce.c (submodules third_party/kyber, third_party/dilithium) as its expected values.
+NTT_POLY_SRC = ./designs/ntt_poly.v ./designs/ntt_poly_zetas.v ./designs/ntt_bf.v ./testbenches/ntt_poly.cpp
+ntt_poly_mlkem:
+	$(VERILATOR) $(VFLAGS) --top-module ntt_poly --Mdir $(NTT_POLY_MLKEM_DIR) \
+		-GQ=3329 -GW=12 -CFLAGS "-DNTT_Q=3329 -I$(CURDIR)/third_party/kyber/ref" \
+		$(NTT_POLY_SRC) ./third_party/kyber/ref/ntt.c ./third_party/kyber/ref/reduce.c
+
+ntt_poly_mldsa:
+	$(VERILATOR) $(VFLAGS) --top-module ntt_poly --Mdir $(NTT_POLY_MLDSA_DIR) \
+		-GQ=8380417 -GW=23 -CFLAGS "-DNTT_Q=8380417 -I$(CURDIR)/third_party/dilithium/ref" \
+		$(NTT_POLY_SRC) ./third_party/dilithium/ref/ntt.c ./third_party/dilithium/ref/reduce.c
+
+# Twiddle-factor ROM of ntt_poly (Python pow())
+ntt_zetas:
+	python3 -I scripts/gen_ntt_zetas.py > designs/ntt_poly_zetas.v
+
 example:
 	$(VERILATOR) $(VFLAGS) --top-module hello --Mdir $(EXAMPLE_DIR) \
 		./designs/example.v ./testbenches/example_tb.cpp
@@ -107,6 +126,8 @@ TESTS = AES_Basic:$(AES_BASIC_DIR)/Vaes_basic \
 	Keccak-f1600:$(KECCAK_DIR)/Vkeccak \
 	NTT_ML-KEM_q3329:$(NTT_MLKEM_DIR)/Vntt_bf \
 	NTT_ML-DSA_q8380417:$(NTT_MLDSA_DIR)/Vntt_bf \
+	NTT_poly_ML-KEM:$(NTT_POLY_MLKEM_DIR)/Vntt_poly \
+	NTT_poly_ML-DSA:$(NTT_POLY_MLDSA_DIR)/Vntt_poly \
 	Example:$(EXAMPLE_DIR)/Vhello
 
 # Runs every testbench even if some fail, then exits non-zero if any failed
@@ -159,7 +180,7 @@ pqc_vectors:
 pqc: pqc_vectors
 	$(MAKE) -C sw/pqc all ise_emu OUT=../../build/pqc/host
 	@for s in $(PQC_SETS); do ./build/pqc/host/$$s kat || exit 1; done
-	@for s in $(PQC_SETS); do timeout 300 ./build/pqc/host/$${s}_ise_emu kat || exit 1; done
+	@for s in $(PQC_SETS); do for v in ise_emu ise_bf_emu; do timeout 300 ./build/pqc/host/$${s}_$$v kat || exit 1; done; done
 
 # Static RV64GC build (dockcross toolchain), checked under qemu-riscv64; these are the gem5 binaries.
 # The *_ise binaries use the custom instructions, so only the patched gem5 runs them (pqc_ise_gem5).
@@ -184,7 +205,7 @@ pqc_gem5: pqc_rv64
 # ACVP check and cycle counts of the ISE binaries on the patched gem5 (make gem5_patch, then
 # rebuild gem5), with unit latencies from results/hw_latency.json; writes results/pqc_ise_gem5.md
 pqc_ise_gem5: pqc_rv64
-	$(RISCV_DOCKER) -c 'for s in $(PQC_SETS); do for v in $${s}_prof $${s}_ise_prof; do $${CROSS_TRIPLE}-nm build/pqc/rv64/$$v > build/pqc/rv64/$$v.nm; done; done'
+	$(RISCV_DOCKER) -c 'for s in $(PQC_SETS); do for v in $${s}_prof $${s}_ise_prof $${s}_ise_bf_prof; do $${CROSS_TRIPLE}-nm build/pqc/rv64/$$v > build/pqc/rv64/$$v.nm; done; done'
 	GEM5="$(GEM5_RISCV)" NM=cat NM_SUFFIX=.nm bash scripts/run_pqc_ise_gem5.sh
 # Synthesize everything (parallel-safe: make -j4 synth), then write results/synth_ecp5.md
 synth: $(SYNTH_TARGETS)
@@ -199,6 +220,8 @@ synth_rsa_blind:  ; $(SYNTH) rsa_blind rsa_blind designs/rsa_blind.v
 synth_keccak:     ; $(SYNTH) keccak keccak designs/keccak.v
 synth_ntt_mlkem:  ; $(SYNTH) ntt_mlkem ntt_bf_reg "designs/ntt_bf.v designs/synth_wrappers/ntt_bf_reg.v" Q=3329 W=12
 synth_ntt_mldsa:  ; $(SYNTH) ntt_mldsa ntt_bf_reg "designs/ntt_bf.v designs/synth_wrappers/ntt_bf_reg.v" Q=8380417 W=23
+synth_ntt_poly_mlkem: ; $(SYNTH) ntt_poly_mlkem ntt_poly_reg "designs/ntt_poly.v designs/ntt_poly_zetas.v designs/ntt_bf.v designs/synth_wrappers/ntt_poly_reg.v" Q=3329 W=12
+synth_ntt_poly_mldsa: ; $(SYNTH) ntt_poly_mldsa ntt_poly_reg "designs/ntt_poly.v designs/ntt_poly_zetas.v designs/ntt_bf.v designs/synth_wrappers/ntt_poly_reg.v" Q=8380417 W=23
 
 # Combine synthesis reports with the testbench CYCLES lines into a results table
 synth_report:
@@ -230,4 +253,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(TVLA_DIRS)
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) $(TVLA_DIRS)

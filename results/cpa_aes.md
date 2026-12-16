@@ -5,18 +5,19 @@ Power model: per cycle, the Hamming distance of every internal signal of the cor
 (top-level ports excluded), plus Gaussian noise of standard deviation sigma bit flips.
 Masks and fake keys are fresh per trace (fixed for the control).
 Each trace encrypts a random plaintext under one secret key. Attacks: last-round HD,
-first-round S-box-output HD, single-bit DPA on the first-round S-box outputs, and the
-first-round S-box output's Hamming weight. Success = the recovered key encrypts recorded
+first-round S-box-output HD, single-bit DPA on the first-round S-box outputs, the
+first-round S-box output's Hamming weight, and the last-round S-box output's Hamming weight
+(lasthw: HW(ct ^ k10), signed). Success = the recovered key encrypts recorded
 plaintexts to their ciphertexts (OpenSSL). Traces to disclosure: smallest checkpoint (25%
 apart) from which the key is recovered at every later checkpoint. A first-order, glitch-free
 model: a key that survives here may still fall to higher-order or glitch-based attacks.
 
-| design | sigma | traces | key recovered | traces to disclosure | mean rank of the right key byte (last / first / bit / hw) |
+| design | sigma | traces | key recovered | traces to disclosure | mean rank of the right key byte (last / first / bit / hw / lasthw) |
 |---|---|---|---|---|---|
-| aes_basic | 0.0 | 20000 | yes | 881 | 1.0 / 1.0 / 132.2 |
-| aes_basic | 64.0 | 50000 | yes | 2688 | 1.0 / 1.0 / 139.6 |
-| aes_hiding | 0.0 | 20000 | yes | 1376 | 1.0 / 1.0 / 135.1 |
-| aes_hiding | 64.0 | 50000 | yes | 2688 | 1.0 / 1.0 / 133.4 |
-| aes_fault | 0.0 | 20000 | yes | 1376 | 1.0 / 1.0 / 141.1 |
-| aes_mask_fixed | 0.0 | 50000 | yes | 12815 | 136.3 / 144.4 / 1.0 |
-| aes_mask | 0.0 | 200000 | no | - | 140.9 / 107.8 / 112.1 |
+| aes_basic | 0.0 | 20000 | yes | 881 | 1.0 / 1.0 / 132.2 / 127.4 / 102.7 |
+| aes_basic | 64.0 | 50000 | yes | 2688 | 1.0 / 1.0 / 139.6 / 137.4 / 130.2 |
+| aes_hiding | 0.0 | 20000 | yes | 1376 | 1.0 / 1.0 / 135.1 / 141.4 / 127.8 |
+| aes_hiding | 64.0 | 50000 | yes | 2688 | 1.0 / 1.0 / 133.4 / 120.3 / 130.6 |
+| aes_fault | 0.0 | 20000 | yes | 1376 | 1.0 / 1.0 / 141.1 / 131.6 / 114.6 |
+| aes_mask_fixed | 0.0 | 50000 | yes | 12815 | 136.3 / 144.4 / 1.0 / 230.3 / 168.6 |
+| aes_mask | 0.0 | 200000 | no | - | 140.9 / 107.8 / 112.1 / 123.2 / 122.9 |

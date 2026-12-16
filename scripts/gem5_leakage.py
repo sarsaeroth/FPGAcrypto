@@ -90,17 +90,19 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
 
-    key, pts, cts = None, [], []
+    key, pts, cts, skip = None, [], [], 0
     for line in open(a.simout):
         f = line.split()
-        if f[:1] == ["KEY"]:
+        if f[:1] == ["SKIP"]:
+            skip = int(f[1])
+        elif f[:1] == ["KEY"]:
             key = bytes.fromhex(f[1])
         elif f[:1] == ["PT"] and len(f) == 4:
             pts.append(bytes.fromhex(f[1]))
             cts.append(bytes.fromhex(f[3]))
     if key is None:
         sys.exit(f"{a.simout}: no KEY line")
-    rows = [samples(v, a.model) for v in windows(a.trace)]
+    rows = [samples(v, a.model) for v in windows(a.trace)][skip:]
     if len(rows) != len(pts):
         sys.exit(f"{len(rows)} windows in the trace but {len(pts)} inputs in {a.simout}")
     lengths = sorted({len(r) for r in rows})

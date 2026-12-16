@@ -1,3 +1,24 @@
+diff --git a/src/arch/riscv/insts/standard.cc b/src/arch/riscv/insts/standard.cc
+index ab43e7c..4a95738 100644
+--- a/src/arch/riscv/insts/standard.cc
++++ b/src/arch/riscv/insts/standard.cc
+@@ -50,9 +50,14 @@ namespace RiscvISA
+ std::string
+ RegOp::generateDisassembly(Addr pc, const loader::SymbolTable *symtab) const
+ {
++    // Custom instructions (custom-0, FPGAcrypto ISE) may have no destination or no
++    // sources; reading destRegIdx(0) / srcRegIdx(0) then runs past the operand arrays.
+     std::stringstream ss;
+-    ss << mnemonic << ' ' << registerName(destRegIdx(0)) << ", " <<
+-        registerName(srcRegIdx(0));
++    ss << mnemonic << ' ';
++    if (_numDestRegs >= 1)
++        ss << registerName(destRegIdx(0));
++    if (_numSrcRegs >= 1)
++        ss << ", " << registerName(srcRegIdx(0));
+     if (_numSrcRegs >= 2)
+         ss << ", " << registerName(srcRegIdx(1));
+     if (_numSrcRegs >= 3)
 diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
 index 5252e9d..f358238 100644
 --- a/src/arch/riscv/isa/decoder.isa

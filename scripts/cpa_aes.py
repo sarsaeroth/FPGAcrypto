@@ -20,6 +20,15 @@ every key byte guess by its best Pearson correlation (max |rho| over the samples
          make it uncorrelated.
   hw:    HW(SBOX[pt[i] ^ k]), the S-box output value itself: what software leaks when it
          loads or stores the looked-up byte (gem5 traces from scripts/gem5_leakage.py).
+  lasthw: HW(ct[i] ^ k): the last-round S-box output before the final AddRoundKey, as a
+         value. Software holds it in a register: T-table code loads it from the S-box table,
+         Zkne's aes64es returns it (8 bytes at once). Linear in k, so k ^ 0xff correlates as
+         strongly with the opposite sign: ranked by signed correlation (more power for more
+         ones, as in a Hamming-weight trace), not |rho|. Gives k10, like 'last'. Sample points
+         that the public ciphertext alone explains (|rho| > 0.9 with the Hamming weight of a ct
+         byte, 32-bit word, 64-bit half or the whole block: the program storing ct) carry no key
+         information and are ignored; otherwise guess 0, whose model is HW(ct[i]), ties with the
+         right key.
 
 The key counts as recovered if any attack yields it.
 
@@ -111,7 +120,8 @@ def load(path):
     return key, t["pt"], t["ct"], t["x"].astype(np.float64)
 
 
-MODELS = ("last", "first", "bit", "hw")
+MODELS = ("last", "first", "bit", "hw", "lasthw")
+SIGNED = ("lasthw",)
 
 
 def model_columns(model_name, i, pt, ct, ct_prev):
@@ -119,6 +129,8 @@ def model_columns(model_name, i, pt, ct, ct_prev):
     guesses = np.arange(256)
     inv = np.array(INV_SBOX, dtype=np.uint8)
     fwd = np.array(SBOX, dtype=np.uint8)
+    if model_name == "lasthw":
+        return HW[ct[:, i:i + 1] ^ guesses[None, :]]
     if model_name == "last":
         p = SR_SRC[i]
         v = inv[ct[:, i:i + 1] ^ guesses[None, :]]          # s9[p] for each guess
@@ -159,14 +171,25 @@ class Corr:
             return np.where(den > 1e-9, cov / den, 0.0)
 
 
+def public_columns(ct):
+    """Hamming weights of the ciphertext at every width software may hold it: (n, 23)."""
+    hw = HW[ct].astype(np.float64)
+    cols = [hw[:, i] for i in range(16)]
+    cols += [hw[:, w:w + 4].sum(axis=1) for w in range(0, 16, 4)]
+    cols += [hw[:, h:h + 8].sum(axis=1) for h in (0, 8)] + [hw.sum(axis=1)]
+    return np.stack(cols, axis=1)
+
+
 def run_attacks(pt, ct, x, checkpoints):
     """Yields (checkpoint, {model: scores (16, 256)}), scores = max |rho| over samples (and bits)."""
     ct_prev = np.vstack([ct[:1] * 0, ct[:-1]])              # trace 0 has no known predecessor
     acc = {(m, i): Corr(256 * (8 if m == "bit" else 1), x.shape[1]) for m in MODELS for i in range(16)}
+    pub = Corr(23, x.shape[1])
     done = 0
     for c in checkpoints:
         for lo in range(done, c, 4096):
             hi = min(c, lo + 4096)
+            pub.add(public_columns(ct[lo:hi]), x[lo:hi])
             for m in MODELS:
                 s0 = max(lo, 1) if m == "first" else lo     # 'first' needs the previous trace
                 if s0 >= hi:
@@ -174,11 +197,15 @@ def run_attacks(pt, ct, x, checkpoints):
                 for i in range(16):
                     acc[(m, i)].add(model_columns(m, i, pt[s0:hi], ct[s0:hi], ct_prev[s0:hi]), x[s0:hi])
         done = c
+        public = (np.abs(pub.rho()) > 0.9).any(axis=0)     # samples the ciphertext explains
         scores = {}
         for m in MODELS:
             sc = np.zeros((16, 256))
             for i in range(16):
-                r = np.abs(acc[(m, i)].rho()).max(axis=1)
+                rho = acc[(m, i)].rho()
+                if m in SIGNED:
+                    rho = np.where(public[None, :], -np.inf, rho)
+                r = (rho if m in SIGNED else np.abs(rho)).max(axis=1)
                 sc[i] = r.reshape(256, 8).max(axis=1) if m == "bit" else r
             scores[m] = sc
         yield c, scores
@@ -224,14 +251,14 @@ def main():
         checkpoints.append(c)
         c = max(c + 1, int(round(c * 1.25)))
     checkpoints.append(n)
-    right = {"last": k10, "first": key, "bit": key, "hw": key}
+    right = {"last": k10, "first": key, "bit": key, "hw": key, "lasthw": k10}
     history = []
     for c, scores in run_attacks(pt, ct, x, checkpoints):
         h = {"traces": c, "recovered": False}
         for m in MODELS:
             sc = scores[m]
             best = bytes(sc.argmax(axis=1).astype(np.uint8))
-            cand = invert_key_schedule(best) if m == "last" else best
+            cand = invert_key_schedule(best) if m in ("last", "lasthw") else best
             ok = all(aes_encrypt(cand, pt[t]) == bytes(ct[t]) for t in range(min(n, 8)))
             h["ranks_" + m] = [int((sc[i] > sc[i, right[m][i]]).sum()) + 1 for i in range(16)]
             h["recovered_" + m] = ok

@@ -96,9 +96,18 @@ Results (`results/sca_rsa.md`):
 - **Alignment favours the attacker.** `rsa_blind`'s exponentiation starts at an r-dependent cycle, and the harness hands the attacker perfect alignment anyway.
 
 ### Software on gem5
-gem5 does not model power, so `make sca_gem5` derives leakage from its instruction trace: one sample per committed instruction, the Hamming distance between consecutive result values (the result bus of an in-order core), in the style of instruction-level leakage simulators such as ELMO. `scripts/gem5_leakage.py` cuts one window per operation at marker functions (`sw/sca/sca_markers.h`). It writes the same trace format as the RTL harness, so `scripts/cpa_aes.py` attacks software and hardware with the same code. It also refuses traces whose windows differ in length, since data-dependent control flow is a timing leak in its own right.
+gem5 does not model power, so `make sca_gem5` derives leakage from its instruction trace: one sample per committed instruction, the Hamming weight of its result value (for a store, the stored value), in the style of instruction-level leakage simulators such as ELMO. `scripts/gem5_leakage.py` cuts one window per operation at marker functions (`sw/sca/sca_markers.h`). It writes the same trace format as the RTL harness, so `scripts/cpa_aes.py` attacks software and hardware with the same code. It also refuses traces whose windows differ in length, since data-dependent control flow is a timing leak in its own right.
 
-As a check of the method, a naive table-based software AES (`sw/sca/aes_sw.c`) gives up its key in 118 traces (`results/sca_gem5.md`). Custom instructions leak here only through their result values; the units' internal switching is the RTL's.
+The same attack runs on all four AES builds of `sw/sca/aes_sw.c` (`results/sca_gem5.md`):
+
+| software on gem5 | traces to disclosure |
+|---|---|
+| byte-oriented | 10 |
+| T-table | 10 |
+| Zkne (`aes64esm` / `aes64es`) | 361 |
+| AES block unit (`aes.wr` / `aes.enc` / `aes.rd`) | not recovered at 2,000 |
+
+Zkne needs more traces because each result is a 64-bit word: the seven other bytes of the word act as noise. Its last-round output, `ct ^ k10`, still passes through a register before the final key XOR. The block unit's program holds only the plaintext and the ciphertext. Zkne stores its ciphertext the same way, so it is the positive control for the unit's "fail". The unit moves the leak rather than removing it: the unit's own switching is the RTL core's. Behind `aes_basic` the key falls in 881 traces; behind `aes_mask` it survives 200,000 (`results/cpa_aes.md`), at 14x the latency (`results/aes_ise_gem5.md`).
 
 What this does not show:
 - Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.

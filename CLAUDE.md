@@ -167,6 +167,11 @@ make clean
   (`sw/sca/sca_markers.h`); windows must have equal instruction counts. Build with
   `-fno-tree-loop-distribute-patterns`, or GCC turns copy loops into glibc `memcpy` calls inside the
   window. Repeated identical trace lines (SE-mode first-touch page faults) are dropped.
+  A program announces leading non-operation windows with a `SKIP <n>` line (aes_sw.c's timing loop).
+  `make sca_gem5` uses Hamming-weight samples (`--model hw`). `cpa_aes.py`'s `lasthw` model ignores
+  sample points that the public ciphertext explains, or guess 0 ties with the key.
+  Custom instructions without a destination or sources crashed gem5's disassembler under tracing;
+  the patch fixes `RegOp::generateDisassembly`.
 - `make dfa` faults the designs by writing their registers through `find_var()` (`sca_trace.h`),
   so a design needs no fault hooks; it needs `state` and `round` registers per lane (`kLanes` in
   `testbenches/dfa_aes.cpp`).

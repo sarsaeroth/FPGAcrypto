@@ -304,19 +304,11 @@ aes_sw_rv64:
 aes_ise_gem5: aes_sw_rv64
 	GEM5="$(GEM5_RISCV)" bash scripts/run_aes_ise_gem5.sh
 
-# Side-channel traces of software on gem5 (beads fpga-3qk.1): run a program with instruction
-# tracing, turn each marked window into a leakage trace (scripts/gem5_leakage.py), attack it
-# with the same script as the RTL traces. Writes results/sca_gem5.md.
-GEM5_TRACE_FLAGS = --debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol --debug-file=trace.out.gz
-SCA_SW_TRACES ?= 500
+# Power analysis of AES software on gem5 (beads fpga-3qk.1, fpga-3qk.2): byte-oriented and
+# T-table software, Zkne, and the AES block unit; instruction traces -> leakage traces
+# (scripts/gem5_leakage.py) -> the same CPA as the RTL traces. Writes results/sca_gem5.md.
 sca_gem5: aes_sw_rv64
-	$(GEM5_RISCV) -re --outdir=build/sca/run_aes_sw $(GEM5_TRACE_FLAGS) configs/riscv_se.py --cpu minor \
-		build/sca/aes_sw $(SCA_SW_TRACES) > /dev/null
-	python3 -I scripts/gem5_leakage.py build/sca/run_aes_sw/trace.out.gz build/sca/run_aes_sw/simout.txt build/sca/aes_sw.cpa
-	@printf '' > build/sca/results.jsonl
-	python3 -I scripts/cpa_aes.py build/sca/aes_sw.cpa --name "software AES (gem5)" --expect recover \
-		--json build/sca/results.jsonl
-	python3 -I scripts/cpa_report.py build/sca/results.jsonl --platform gem5 > results/sca_gem5.md
+	GEM5="$(GEM5_RISCV)" bash scripts/run_sca_gem5.sh
 
 # Apply the PQC instruction-set extension to the gem5 submodule (idempotent); rebuild gem5 after
 gem5_patch:

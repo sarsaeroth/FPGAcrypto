@@ -15,6 +15,7 @@
 //              two aes.rd. Its latency is the RTL core's (configs/riscv_se.py --ise-aes). Encrypts `n` random plaintexts under one random key, each
 // encryption bracketed by sca_begin()/sca_end() so scripts/gem5_leakage.py can cut one trace
 // window per encryption out of gem5's instruction trace. After the last one it prints
+//   SKIP <n>     (leading marker windows that are not encryptions)
 //   KEY <hex>
 //   PT <hex> CT <hex>     (one line per encryption, in order)
 // so the analysis knows the inputs; the key is for scoring only. Printing happens after all
@@ -260,6 +261,7 @@ int main(int argc, char **argv) {
         cyc[t] = rdcycle() - c0 - base_c;
         ins[t] = rdinstret() - i0 - base_i;
     }
+    printf("SKIP 16\n");  // marker windows of the overhead loop, before the encryptions
     printf("KEY ");
     hex(key, 16);
     printf("\n");

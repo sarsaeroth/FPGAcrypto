@@ -20,10 +20,10 @@ index ab43e7c..4a95738 100644
          ss << ", " << registerName(srcRegIdx(1));
      if (_numSrcRegs >= 3)
 diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
-index 5252e9d..d92d336 100644
+index 5252e9d..879b3cf 100644
 --- a/src/arch/riscv/isa/decoder.isa
 +++ b/src/arch/riscv/isa/decoder.isa
-@@ -1333,6 +1333,159 @@ decode QUADRANT default Unknown::unknown() {
+@@ -1333,6 +1333,161 @@ decode QUADRANT default Unknown::unknown() {
              }
          }
  
@@ -40,14 +40,16 @@ index 5252e9d..d92d336 100644
 +                    }}, PqcKeccakIoOp);
 +                    // kc.perm: Keccak-f[1600] on the unit's state
 +                    0x1: kc_perm({{
-+                        pqc_ise::keccakF1600();
++                        pqc_ise::keccakPerm();
 +                    }}, PqcKeccakOp);
-+                    // kc.rd rd, rs1: rd = Keccak lane[rs1]
++                    // kc.rd rd, rs1: rd = Keccak lane[rs1]; lane 25: the
++                    // duplicated unit's error flag (read clears it)
 +                    0x2: kc_rd({{
-+                        if (Rs1 >= 25)
++                        if (Rs1 > 25)
 +                            return std::make_shared<IllegalInstFault>(
-+                                "kc.rd lane index >= 25", machInst);
-+                        Rd = pqc_ise::keccakLanes[Rs1];
++                                "kc.rd lane index > 25", machInst);
++                        Rd = Rs1 == 25 ? pqc_ise::keccakReadError()
++                                       : pqc_ise::keccakLanes[Rs1];
 +                    }}, PqcKeccakIoOp);
 +                }
 +            }
@@ -183,7 +185,7 @@ index 5252e9d..d92d336 100644
          0x03: decode FUNCT3 {
              format FenceOp {
                  0x0: fence({{
-@@ -2376,7 +2529,9 @@ decode QUADRANT default Unknown::unknown() {
+@@ -2376,7 +2531,9 @@ decode QUADRANT default Unknown::unknown() {
                      0x1b: decode BS {
                          0x0: decode RVTYPE {
                              0x1: aes64esm({{
@@ -208,10 +210,10 @@ index b4be0e4..feefeb3 100644
  #include <string>
 diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
 new file mode 100644
-index 0000000..c9ab42f
+index 0000000..cc1da1e
 --- /dev/null
 +++ b/src/arch/riscv/pqc_ise.hh
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,432 @@
 +/*
 + * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
 + * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
@@ -441,7 +443,10 @@ index 0000000..c9ab42f
 +// for the k-th following execution of its target (k = 0: the next one):
 +//   target 0: aes64esm (Zkne): its result is XORed with the value;
 +//   target 1: aes.enc: the value's low byte is XORed into state byte pos as it enters
-+//             round 9, in lane A (lanes bit 0) and/or lane B (bit 1).
++//             round 9, in lane A (lanes bit 0) and/or lane B (bit 1);
++//   target 2: kc.perm (beads fpga-3qk.7): the value is XORed into lane pos (0..24) of the
++//             permutation's result, in lane A and/or B of keccak_dup.
++// rs1 = target | lanes << 4 | k << 8 | pos << 16, rs2 = value.
 +struct Fault
 +{
 +    unsigned target, lanes, k, pos;
@@ -453,7 +458,7 @@ index 0000000..c9ab42f
 +faultArm(uint64_t rs1, uint64_t rs2)
 +{
 +    faults.push_back({unsigned(rs1 & 0xf), unsigned((rs1 >> 4) & 0xf),
-+                      unsigned((rs1 >> 8) & 0xff), unsigned((rs1 >> 16) & 0xf), rs2});
++                      unsigned((rs1 >> 8) & 0xff), unsigned((rs1 >> 16) & 0x1f), rs2});
 +}
 +
 +// Faults due at this execution of target: XOR of their values per lane (lane 0 = A).
@@ -479,6 +484,47 @@ index 0000000..c9ab42f
 +            it = faults.erase(it);
 +        }
 +    }
++}
++
++// kc.perm. The unit's model follows its RTL core (environment FPGACRYPTO_KECCAK_CORE, set by
++// configs/riscv_se.py --ise-keccak): keccak_dup (designs/keccak_dup.v) computes two lanes and,
++// if they disagree, zeroes the state and sets a sticky error flag, which software reads (and
++// clears) as lane 25 with kc.rd.
++inline uint64_t keccakError;
++
++inline void
++keccakPerm()
++{
++    uint64_t due[2];
++    unsigned pos[2];
++    faultsDue(2, due, pos);
++    static const char *core = std::getenv("FPGACRYPTO_KECCAK_CORE");
++    static const bool dual = core && !std::strcmp(core, "keccak_dup");
++    if (!dual) {
++        keccakF1600();
++        keccakLanes[pos[0] % 25] ^= due[0];
++        return;
++    }
++    uint64_t in[25], a[25];
++    std::memcpy(in, keccakLanes, sizeof in);
++    keccakF1600();
++    std::memcpy(a, keccakLanes, sizeof a);
++    a[pos[0] % 25] ^= due[0];
++    std::memcpy(keccakLanes, in, sizeof in);
++    keccakF1600();
++    keccakLanes[pos[1] % 25] ^= due[1];
++    if (std::memcmp(a, keccakLanes, sizeof a)) {
++        keccakError = 1;
++        std::memset(keccakLanes, 0, sizeof a);
++    }
++}
++
++inline uint64_t
++keccakReadError()
++{
++    uint64_t e = keccakError;
++    keccakError = 0;
++    return e;
 +}
 +
 +inline uint64_t

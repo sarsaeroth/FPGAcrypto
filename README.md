@@ -169,6 +169,23 @@ Results (`results/kyberslash.md`):
 - **Both fixes work alone.** A constant-time divider stops the leak in hardware; the fixed code removes the division in software. The attack needs both a data-dependent instruction and a secret reaching it.
 - Getting a clean signal took care on the measurement side: printing between timed runs moved timings by about 100 cycles, and the first decapsulations ran cold. The harness measures after warm-up runs and prints only at the end.
 
+### ML-DSA: a fault in the challenge hash
+Deterministic ML-DSA signing derives its mask y from the key and the message alone. Sign the same message twice and fault the hash that computes the challenge c in one of the two runs. The faulty signature then holds z' = y + c' s1 and the correct one z = y + c s1, so s1 = (z - z') / (c - c') in the NTT domain, from a single pair.
+
+`make mldsa_fault_gem5` (`sw/sca/mldsa_fault.c`, `scripts/mldsa_fault.py`) runs ML-DSA-44 on gem5 with every Keccak permutation on the Keccak unit. Each attempt signs a message twice. In the second signing, `fault.arm` XORs a random 64-bit value into one lane of the permutation that absorbs μ ∥ w1, in the iteration whose signature is released. The attacker computes c from the signature's challenge seed (`hashlib` SHAKE-256) and checks the recovered s1 against the key (`results/mldsa_fault.md`, 4 attempts each):
+
+| signer | Keccak unit | faulty signatures released | s1 recovered | cycles per signing |
+|---|---|---|---|---|
+| deterministic | `keccak` | 4 / 4 | **from 1 pair** | 3,329,968 |
+| deterministic | `keccak_dup` | 0 / 4 | no | 3,330,123 |
+| deterministic, same fault in both lanes (control) | `keccak_dup` | 4 / 4 | from 1 pair | 3,330,123 |
+| deterministic, verify before release | `keccak` | 0 / 4 | no | 4,193,579 |
+| hedged (random rnd) | `keccak` | 3 / 4 | no | 3,330,433 |
+
+- **One fault discloses the whole of s1**, all 1,024 coefficients. Hedged signing defeats it at no cost: a fresh rnd gives a different y in each run, so the difference no longer cancels.
+- **`keccak_dup` (`designs/keccak_dup.v`) detects it in hardware.** Two Keccak cores, the second one cycle behind, compare their outputs; on a mismatch the unit zeroes its state and sets an error flag that software reads with `kc.rd` lane 25 before releasing a signature. It costs one cycle per permutation (25 instead of 24; about 155 cycles per signing at the CPU clock) and 2.6x the LUTs and 3x the FFs of `keccak`: the comparator and the second core's input copy come on top of the second core. On the ECP5 the placer estimates 55 MHz against 119; routing did not finish (beads `fpga-3qk.10`), so that figure is an upper bound. Its testbench injects 200 single-lane faults (all detected) and 100 identical faults into both lanes (all missed: the control).
+- Verifying the signature before release also catches it, for about 26% more cycles.
+
 ## PQC software baseline
 `sw/pqc/` builds the pq-crystals reference ML-KEM (FIPS 203) and ML-DSA (FIPS 204) code (submodules in `third_party/`) for all six parameter sets and checks it against NIST's ACVP test vectors (key generation, encapsulation, decapsulation with valid and modified ciphertexts, deterministic and hedged signing, and verification of valid and modified signatures). This is the "no accelerator" baseline that custom instructions will be measured against.
 
@@ -276,6 +293,7 @@ make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software A
 make cpa_pwm_traces / make cpa_pwm # ML-KEM: CPA on the pointwise multiplication unit (+ t-test)
 make sca_kem_gem5 # ML-KEM: the same attack on reference and pw.mul software on gem5
 make kyberslash_gem5 # ML-KEM: KyberSlash timing attack (pre-fix vs fixed reference, early-out divider)
+make mldsa_fault_gem5 # ML-DSA: fault on the challenge hash (Keccak unit vs keccak_dup)
 make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts

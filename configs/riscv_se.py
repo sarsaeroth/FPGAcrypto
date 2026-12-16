@@ -16,7 +16,9 @@ become MinorCPU functional units whose latency and issue interval come from
 results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-set picks
 the NTT cores' modulus (mlkem or mldsa), --ise-lanes the polynomial unit's butterflies per
 cycle (1, 2 or 4: core ntt_poly_<set>, ntt_poly2_<set>, ntt_poly4_<set>), --ise-aes the AES
-core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9); the pointwise multiplication unit (pw.mul, beads
+core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9), --ise-keccak the Keccak
+unit's core (keccak_dup: duplicated, a mismatch zeroes the state and sets the error flag that
+kc.rd reads as lane 25; beads fpga-3qk.7); the pointwise multiplication unit (pw.mul, beads
 fpga-6n1.4) is core pwm_<set>. Moving a Keccak lane or an NTT coefficient pair takes one cycle
 of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore functional-unit latency,
 and O3 would execute the Keccak unit's hidden-state instructions out of order.
@@ -56,6 +58,8 @@ parser.add_argument("--ise-lanes", type=int, choices=[1, 2, 4], default=1,
                     help="butterflies per cycle in the polynomial NTT unit (designs/ntt_poly.v LANES)")
 parser.add_argument("--ise-aes", default="aes_basic",
                     help="RTL core behind the AES block unit (aes_basic, aes_mask, aes_hiding, aes_fault)")
+parser.add_argument("--ise-keccak", default="keccak", choices=["keccak", "keccak_dup"],
+                    help="RTL core behind the Keccak unit (keccak_dup: duplicated and compared, error flag)")
 parser.add_argument("--hw-latency", default="results/hw_latency.json")
 parser.add_argument("--div", choices=["fixed", "early-out"], default="fixed",
                     help="integer divider: gem5's fixed 9 cycles, or early-out (data-dependent)")
@@ -65,6 +69,7 @@ args = parser.parse_args()
 
 # The AES block unit's functional model follows its core (aes_fault: two lanes, compared)
 os.environ["FPGACRYPTO_AES_CORE"] = args.ise_aes
+os.environ["FPGACRYPTO_KECCAK_CORE"] = args.ise_keccak
 if args.div != "fixed" and args.cpu != "minor":
     parser.error("--div needs --cpu minor")
 if args.ise != "none":
@@ -132,8 +137,8 @@ if args.ise != "none":
     # (op class, core, which cost): the operation itself, or one transfer through the core's
     # host port (io: a Keccak lane, an NTT coefficient pair), which takes one core cycle
     for op_class, core, what in (
-        ("PqcKeccak", "keccak", "op"),
-        ("PqcKeccakIo", "keccak", "io"),
+        ("PqcKeccak", args.ise_keccak, "op"),
+        ("PqcKeccakIo", args.ise_keccak, "io"),
         ("PqcNtt", "ntt_" + args.ise_set, "op"),
         ("PqcNttPoly", poly, "op"),
         ("PqcNttPolyIo", poly, "io"),

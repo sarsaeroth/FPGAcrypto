@@ -26,11 +26,12 @@ import pathlib
 import re
 import sys
 
-# design -> (minimum extra flip-flops over aes_basic, what they are). The wrappers
+# design -> (naive core, minimum extra flip-flops over it, what they are). The AES wrappers
 # differ only in the extra input registers, which are included in the minimum.
 COUNTERMEASURE_FF = {
-    "aes_hiding": (128 + 256, "fake_key input register + fake state and round key"),
-    "aes_fault": (128 + 4 + 1 + 128, "lane B state, round key, round counter, busy + fault_key input register"),
+    "aes_hiding": ("aes_basic", 128 + 256, "fake_key input register + fake state and round key"),
+    "aes_fault": ("aes_basic", 128 + 4 + 1 + 128, "lane B state, round key, round counter, busy + fault_key input register"),
+    "keccak_dup": ("keccak", 1600 + 1600, "lane B state + lane B input copy"),
 }
 
 RESOURCES = [
@@ -39,6 +40,18 @@ RESOURCES = [
     ("MULT18X18D", "DSP 18x18"),
     ("DP16KD", "EBR"),
 ]
+
+
+def log_estimate(log):
+    """(f_max, utilization) from a nextpnr log that stopped before routing finished."""
+    if not log.exists():
+        return None, {}
+    text = log.read_text(errors="replace")
+    f = re.findall(r"Max frequency for clock '[^']*': ([\d.]+) MHz", text)
+    util = {m[1]: {"used": int(m[2]), "available": int(m[3])}
+            for m in re.finditer(r"^Info:\s+(\w+):\s+(\d+)/\s*(\d+)", text, re.M)}
+    util = {k: v for k, v in util.items()}
+    return (float(f[-1]) if f else None), util
 
 
 def cpu_cycles(hw_cycles, fmax_mhz, cpu_mhz):
@@ -71,11 +84,21 @@ def main():
     rows = []
     ffs = {}
     units = {}
-    for rep in sorted(synth_dir.glob("*.report.json")):
-        name = rep.name[: -len(".report.json")]
-        r = json.loads(rep.read_text())
-        fmax = min((c["achieved"] for c in r.get("fmax", {}).values()), default=None)
-        util = r.get("utilization", {})
+    estimated = set()
+    for name in sorted({p.name.split(".")[0] for p in synth_dir.glob("*.report.json")}
+                       | {p.name.split(".")[0] for p in synth_dir.glob("*.pnr.log")}):
+        rep = synth_dir / f"{name}.report.json"
+        if rep.exists():
+            r = json.loads(rep.read_text())
+            fmax = min((c["achieved"] for c in r.get("fmax", {}).values()), default=None)
+            util = r.get("utilization", {})
+        else:
+            # nextpnr did not finish routing: its log holds the utilization and the f_max the
+            # placer estimated, which routing usually lowers. Reported, but marked.
+            fmax, util = log_estimate(synth_dir / f"{name}.pnr.log")
+            if fmax is None:
+                continue
+            estimated.add(name)
         cells = [str(util.get(k, {}).get("used", 0)) for k, _ in RESOURCES]
         ffs[name] = util.get("TRELLIS_FF", {}).get("used", 0)
         n = cycles.get(name)
@@ -84,6 +107,7 @@ def main():
             ii = issue.get(name, hi)
             units[name] = {
                 "fmax_mhz": round(fmax, 2),
+                **({"fmax_estimate": "placement only: routing did not converge"} if name in estimated else {}),
                 "cycles_min": lo,
                 "cycles_max": hi,
                 "issue_interval": ii,
@@ -106,7 +130,8 @@ def main():
             lat = f"{span} | {ns}"
         else:
             lat = "see note | n/a"
-        rows.append(f"| {name} | {fmax:.1f} | " if fmax else f"| {name} | n/a | ")
+        mark = " (est.)" if name in estimated else ""
+        rows.append(f"| {name} | {fmax:.1f}{mark} | " if fmax else f"| {name} | n/a | ")
         rows[-1] += " | ".join(cells) + f" | {lat} |"
 
     lut_total = 83640
@@ -125,6 +150,9 @@ def main():
           "to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "
           "\"see note\" means no `CYCLES` line was found for that design. "
           "For rsa_basic and rsa_blind the latency depends on the data by design.")
+    if estimated:
+        print("\n(est.): nextpnr did not finish routing " + ", ".join(sorted(estimated)) + ". The f_max is "
+              "the placer's estimate, which routing usually lowers, and the area is after packing.")
 
     if units:
         mhz = args.cpu_mhz
@@ -154,16 +182,16 @@ def main():
         args.json.write_text(json.dumps({"cpu_mhz": args.cpu_mhz, "units": units}, indent=2) + "\n")
 
     failed = []
-    if "aes_basic" in ffs:
+    if any(base in ffs for base, _, _ in COUNTERMEASURE_FF.values()):
         print("\n## Countermeasure survival checks\n")
         print("A countermeasure that never reaches an output can be deleted by synthesis. "
               "These checks require its registers to be present after place and route.\n")
-        for name, (extra, what) in sorted(COUNTERMEASURE_FF.items()):
-            if name not in ffs:
+        for name, (base, extra, what) in sorted(COUNTERMEASURE_FF.items()):
+            if name not in ffs or base not in ffs:
                 continue
-            need = ffs["aes_basic"] + extra
+            need = ffs[base] + extra
             ok = ffs[name] >= need
-            print(f"- {name}: {ffs[name]} FF, needs >= {need} (aes_basic {ffs['aes_basic']} + {extra}: {what}): "
+            print(f"- {name}: {ffs[name]} FF, needs >= {need} ({base} {ffs[base]} + {extra}: {what}): "
                   + ("PASS" if ok else "FAIL"))
             if not ok:
                 failed.append(name)

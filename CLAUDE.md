@@ -84,8 +84,9 @@ make sca_rsa_traces / make sca_rsa  # SPA and ladder CPA on the RSA cores -> res
 make sca_gem5   # software leakage traces from gem5's instruction trace + CPA -> results/sca_gem5.md
 make aes_ise_gem5 # AES: byte / T-table software, Zkne, AES block unit per RTL core -> results/aes_ise_gem5.md
 make kyberslash_gem5  # KyberSlash timing attack on pre-fix / fixed ML-KEM, early-out divider -> results/kyberslash.md
+make mldsa_fault_gem5 # ML-DSA fault on the challenge hash (Keccak unit vs keccak_dup) -> results/mldsa_fault.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
-                #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} pwm_mlkem pwm_mldsa example
+                #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} pwm_mlkem pwm_mldsa keccak_dup example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
 make aes_vectors     # testbenches/aes_vectors.h (Python cryptography / OpenSSL)
 make rsa_vectors     # testbenches/rsa_vectors.h (Python pow())
@@ -181,6 +182,11 @@ make clean
   The victim is the kyber commit before the fix (`bc8e640^`, poly.c/polyvec.c via `git show`, never a checkout);
   `make kyberslash_rv64` checks that `poly_tomsg` still has a `divw`. Measure after warm-up decapsulations and print
   only at the end: printf between timed runs moved timings by ~100 cycles, more than the 1-cycle signal.
+- ML-DSA fault (`fpga-3qk.7`): signing is hedged in the reference (config.h), so `sw/sca/mldsa_fault.c` makes it
+  deterministic through `randombytes()` (zeros while signing) rather than a -D flag. The fault is `fault.arm` target 2
+  (a kc.perm output lane) armed from `sca_keccak_hook` (`-DSCA_KECCAK_HOOK`, `ise_keccak.h`) on the permutation that
+  absorbs mu. `designs/keccak_dup.v` runs lane B one cycle behind lane A and zeroes the state on mismatch; gem5 models
+  it with `--ise-keccak keccak_dup`, and `kc.rd` index 25 reads (and clears) the error flag.
 - gem5 leakage (`scripts/gem5_leakage.py`): needs `--debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol`
   (without ExecUser gem5 traces nothing in SE mode). Bracket each operation with `sca_begin()`/`sca_end()`
   (`sw/sca/sca_markers.h`); windows must have equal instruction counts. Build with

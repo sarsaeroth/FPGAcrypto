@@ -9,6 +9,7 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | aes_hiding | 86.9 | 7921 | 1031 | 0 | 0 | 11 | 126.5 |
 | aes_mask | 82.4 | 2981 | 739 | 0 | 16 | 276 | 3348.2 |
 | keccak | 119.4 | 8458 | 1607 | 0 | 0 | 24 | 201.0 |
+| keccak_dup | 55.5 (est.) | 22268 | 4815 | 0 | 0 | 25 | 450.9 |
 | ntt_mldsa | 55.3 | 888 | 380 | 13 | 0 | 4 | 72.3 |
 | ntt_mlkem | 69.1 | 368 | 204 | 4 | 0 | 4 | 57.9 |
 | ntt_poly2_mldsa | 50.3 | 3852 | 1127 | 26 | 2 | 561 | 11156.0 |
@@ -21,6 +22,8 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | pwm_mlkem | 91.2 | 790 | 1200 | 22 | 0 | 9 | 98.7 |
 
 The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "see note" means no `CYCLES` line was found for that design. For rsa_basic and rsa_blind the latency depends on the data by design.
+
+(est.): nextpnr did not finish routing keccak_dup. The f_max is the placer's estimate, which routing usually lowers, and the area is after packing.
 
 ## Cost as a custom instruction on a 1000 MHz CPU
 
@@ -40,6 +43,7 @@ Issue interval is the number of cycles before the unit accepts its next input: 1
 | aes_hiding | 11 | 11 | 11 / 11 | 127 / 127 |
 | aes_mask | 276 | 276 | 276 / 276 | 3349 / 3349 |
 | keccak | 24 | 24 | 24 / 24 | 201 / 201 |
+| keccak_dup | 25 | 25 | 25 / 25 | 451 / 451 |
 | ntt_mldsa | 4 | 1 | 4 / 1 | 73 / 19 |
 | ntt_mlkem | 4 | 1 | 4 / 1 | 58 / 15 |
 | ntt_poly2_mldsa | 561 | 561 | 561 / 561 | 11157 / 11157 |
@@ -57,3 +61,4 @@ A countermeasure that never reaches an output can be deleted by synthesis. These
 
 - aes_fault: 1563 FF, needs >= 908 (aes_basic 647 + 261: lane B state, round key, round counter, busy + fault_key input register): PASS
 - aes_hiding: 1031 FF, needs >= 1031 (aes_basic 647 + 384: fake_key input register + fake state and round key): PASS
+- keccak_dup: 4815 FF, needs >= 4807 (keccak 1607 + 3200: lane B state + lane B input copy): PASS

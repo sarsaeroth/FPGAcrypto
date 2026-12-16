@@ -3,7 +3,15 @@
  * Keccak unit, with the 25 lanes moved through registers in both directions. */
 #include "ise.h"
 
+#ifdef SCA_KECCAK_HOOK
+/* Fault-attack builds only (sw/sca/mldsa_fault.c): sees every permutation's input */
+void sca_keccak_hook(const uint64_t state[25]);
+#endif
+
 static inline void KeccakF1600_StatePermute(uint64_t state[25]) {
+#ifdef SCA_KECCAK_HOOK
+    sca_keccak_hook(state);
+#endif
     for (unsigned i = 0; i < 25; i++) ise_kc_wr(i, state[i]);
     ise_kc_perm();
     for (unsigned i = 0; i < 25; i++) state[i] = ise_kc_rd(i);

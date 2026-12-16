@@ -91,6 +91,25 @@
         "io": 9
       }
     },
+    "keccak_dup": {
+      "fmax_mhz": 55.45,
+      "fmax_estimate": "placement only: routing did not converge",
+      "cycles_min": 25,
+      "cycles_max": 25,
+      "issue_interval": 25,
+      "ns_min": 450.9,
+      "ns_max": 450.9,
+      "same_clock": {
+        "latency": 25,
+        "issue": 25,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 451,
+        "issue": 451,
+        "io": 19
+      }
+    },
     "ntt_mldsa": {
       "fmax_mhz": 55.31,
       "cycles_min": 4,

@@ -22,7 +22,7 @@ YOSYS ?= yosys
 NEXTPNR ?= nextpnr-ecp5
 SYNTH = YOSYS=$(YOSYS) NEXTPNR=$(NEXTPNR) bash scripts/synth_ecp5.sh
 SYNTH_TARGETS = synth_aes_basic synth_aes_mask synth_aes_hiding synth_aes_fault \
-	synth_keccak synth_ntt_mlkem synth_ntt_mldsa synth_ntt_poly_mlkem synth_ntt_poly_mldsa \
+	synth_keccak synth_keccak_dup synth_ntt_mlkem synth_ntt_mldsa synth_ntt_poly_mlkem synth_ntt_poly_mldsa \
 	synth_ntt_poly2_mlkem synth_ntt_poly2_mldsa synth_ntt_poly4_mlkem synth_ntt_poly4_mldsa \
 	synth_pwm_mlkem synth_pwm_mldsa
 # Not in `make synth`: the RSA designs' single-cycle 64-bit % and / did not finish
@@ -33,9 +33,9 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 kyberslash_rv64 kyberslash_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 kyberslash_rv64 kyberslash_gem5 mldsa_fault_rv64 mldsa_fault_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_dup keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
-all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa example
+all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_dup ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa example
 
 aes_basic:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_BASIC_DIR) \
@@ -72,6 +72,11 @@ rsa_blind:
 keccak:
 	$(VERILATOR) $(VFLAGS) --top-module keccak --Mdir $(KECCAK_DIR) \
 		./designs/keccak.v ./testbenches/keccak.cpp
+
+# Duplicate-and-compare Keccak (beads fpga-3qk.7); --public-flat-rw for the fault tests
+keccak_dup:
+	$(VERILATOR) $(VFLAGS) --public-flat-rw -Wno-UNOPTFLAT --top-module keccak_dup --Mdir obj_dir_keccak_dup \
+		-CFLAGS -DKECCAK_DUP ./designs/keccak_dup.v ./designs/keccak.v ./testbenches/keccak.cpp
 
 # Regenerate Keccak test vectors (expected digests from Python hashlib)
 keccak_vectors:
@@ -142,6 +147,7 @@ TESTS = AES_Basic:$(AES_BASIC_DIR)/Vaes_basic \
 	RSA_Ladder:$(RSA_LADDER_DIR)/Vrsa_ladder \
 	RSA_Blind:$(RSA_BLIND_DIR)/Vrsa_blind \
 	Keccak-f1600:$(KECCAK_DIR)/Vkeccak \
+	Keccak-f1600_dup:obj_dir_keccak_dup/Vkeccak_dup \
 	NTT_ML-KEM_q3329:$(NTT_MLKEM_DIR)/Vntt_bf \
 	NTT_ML-DSA_q8380417:$(NTT_MLDSA_DIR)/Vntt_bf \
 	NTT_poly_ML-KEM:$(NTT_POLY_MLKEM_DIR)/Vntt_poly \
@@ -263,6 +269,22 @@ kyberslash_rv64:
 		echo "pre-fix poly_tomsg: $$n divw"; [ $$n -ge 1 ]'
 kyberslash_gem5: kyberslash_rv64
 	GEM5="$(GEM5_RISCV)" bash scripts/run_kyberslash_gem5.sh
+
+# ML-DSA fault attack (beads fpga-3qk.7): ML-DSA-44 with every Keccak permutation on the unit
+# (the reference fips202.c with its permutation replaced, as sw/pqc does) and the trigger hook
+DILITHIUM_REF = third_party/dilithium/ref
+MLDSA_FAULT_SRC = sw/sca/mldsa_fault.c build/sca/gen/dsa_fips202.c \
+	$(addprefix $(DILITHIUM_REF)/,sign.c packing.c polyvec.c poly.c ntt.c reduce.c rounding.c symmetric-shake.c)
+MLDSA_FAULT_VARIANTS = det: verify:-DMLDSA_VERIFY hedged:-DMLDSA_HEDGED both:-DFAULT_LANES=3
+mldsa_fault_rv64:
+	@mkdir -p build/sca/gen
+	sed 's/^static void KeccakF1600_StatePermute(uint64_t state\[25\])$$/#include "ise_keccak.h"\n__attribute__((unused)) static void KeccakF1600_StatePermute_sw(uint64_t state[25])/' \
+		$(DILITHIUM_REF)/fips202.c > build/sca/gen/dsa_fips202.c && grep -q StatePermute_sw build/sca/gen/dsa_fips202.c
+	$(RISCV_DOCKER) -c 'for v in $(MLDSA_FAULT_VARIANTS); do n=$${v%%:*}; d=$${v#*:}; d=$${d//\~/ }; \
+		$$CC -O2 -Wall -Wextra -static -DDILITHIUM_MODE=2 -DSCA_KECCAK_HOOK $$d -I$(DILITHIUM_REF) -Isw/pqc \
+			-o build/sca/mldsa_fault_$$n $(MLDSA_FAULT_SRC) || exit 1; done'
+mldsa_fault_gem5: mldsa_fault_rv64
+	GEM5="$(GEM5_RISCV)" bash scripts/run_mldsa_fault_gem5.sh
 
 # Differential fault analysis of the AES variants (beads fpga-3qk.3): inject faults
 # (`make dfa_faults`, Verilator image), then attack (`make dfa`, native Python + cryptography).
@@ -425,6 +447,7 @@ synth_rsa_basic:  ; $(SYNTH) rsa_basic rsa_basic designs/rsa_basic.v
 synth_rsa_ladder: ; $(SYNTH) rsa_ladder rsa_ladder designs/rsa_ladder.v
 synth_rsa_blind:  ; $(SYNTH) rsa_blind rsa_blind designs/rsa_blind.v
 synth_keccak:     ; $(SYNTH) keccak keccak designs/keccak.v
+synth_keccak_dup: ; $(SYNTH) keccak_dup keccak_dup "designs/keccak_dup.v designs/keccak.v"
 synth_ntt_mlkem:  ; $(SYNTH) ntt_mlkem ntt_bf_reg "designs/ntt_bf.v designs/synth_wrappers/ntt_bf_reg.v" Q=3329 W=12
 synth_ntt_mldsa:  ; $(SYNTH) ntt_mldsa ntt_bf_reg "designs/ntt_bf.v designs/synth_wrappers/ntt_bf_reg.v" Q=8380417 W=23
 synth_ntt_poly_mlkem: ; $(SYNTH) ntt_poly_mlkem ntt_poly_reg "designs/ntt_poly.v designs/ntt_poly_zetas.v designs/ntt_bf.v designs/synth_wrappers/ntt_poly_reg.v" Q=3329 W=12
@@ -466,4 +489,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa obj_dir_pwm_mlkem obj_dir_pwm_mldsa obj_dir_cpa_pwm_plain obj_dir_cpa_pwm_mask obj_dir_cpa_pwm_mask_fixed build/cpa_pwm $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) obj_dir_keccak_dup $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa obj_dir_pwm_mlkem obj_dir_pwm_mldsa obj_dir_cpa_pwm_plain obj_dir_cpa_pwm_mask obj_dir_cpa_pwm_mask_fixed build/cpa_pwm $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa

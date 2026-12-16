@@ -6,7 +6,7 @@
  *
  *   kc.wr  rs1, rs2    funct3 0, funct7 0   Keccak unit lane[rs1] = rs2
  *   kc.perm            funct3 0, funct7 1   Keccak-f[1600] on the unit's 25 lanes
- *   kc.rd  rd, rs1     funct3 0, funct7 2   rd = lane[rs1]
+ *   kc.rd  rd, rs1     funct3 0, funct7 2   rd = lane[rs1] (rs1 = 25: keccak_dup error flag)
  *   ntt.bf rd, rs1, rs2 funct3 1, funct7 m  one butterfly: rs1 = a | b << 32, rs2 = zeta,
  *                                           rd = a' | b' << 32, all canonical in [0, q).
  *                                           m bit 0: 0 Cooley-Tukey (a + zeta b, a - zeta b),
@@ -65,6 +65,7 @@ void ise_emu_permute(uint64_t lanes[25]);
 static inline void ise_kc_wr(uint64_t i, uint64_t v) { ise_emu_lanes[i] = v; }
 static inline void ise_kc_perm(void) { ise_emu_permute(ise_emu_lanes); }
 static inline uint64_t ise_kc_rd(uint64_t i) { return ise_emu_lanes[i]; }
+static inline uint64_t ise_kc_err(void) { return 0; } /* the emulation has one lane */
 
 static inline uint64_t ise_ntt_bf(unsigned m, uint64_t x, uint64_t zeta) {
     const uint64_t q = (m & 2) ? 8380417 : 3329;
@@ -156,6 +157,9 @@ static inline uint64_t ise_kc_rd(uint64_t i) {
     __asm__ volatile(".insn r CUSTOM_0, 0, 2, %0, %1, x0" : "=r"(v) : "r"(i) : "memory");
     return v;
 }
+/* kc.rd of lane 25: keccak_dup's sticky error flag (lanes disagreed), cleared by the read.
+ * Always 0 behind the single-lane keccak core. */
+static inline uint64_t ise_kc_err(void) { return ise_kc_rd(25); }
 /* ntt.bf is a pure function of its registers, so the compiler may schedule it freely. */
 #define ISE_NTT_BF(m, x, z) ({                                                    \
     uint64_t ise_r_;                                                              \

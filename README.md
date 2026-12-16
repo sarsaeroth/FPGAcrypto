@@ -74,11 +74,32 @@ Each cycle already carries about 50 bit flips of algorithmic noise from the rest
 
 The last row is the documented limit of duplication: two separate, precisely timed, identical faults defeat it.
 
+### RSA: simple and correlation power analysis
+`make sca_rsa_traces` / `make sca_rsa` attack the private-key exponentiation of the toy RSA cores (n = 848925767, 29-bit d), with the same per-cycle Hamming-distance power model. Each trace decrypts a random ciphertext the attacker knows. Two attacks:
+- **SPA**: read the exponent bits off the averaged trace (the operation sequence depends only on d).
+- **CPA**: on the Montgomery ladder, recover d bit by bit from the most significant end, predicting both ladder registers and the combinational multiply/square nets for each guess.
+
+Results (`results/sca_rsa.md`):
+
+| design | sigma | SPA | CPA | traces to disclosure |
+|---|---|---|---|---|
+| `rsa_basic` (square-and-multiply) | 0 | d recovered | - | 4 (averaged) |
+| `rsa_basic` | 64 | d recovered | - | 512 (averaged) |
+| `rsa_ladder` | 0 | fails | d recovered | 24 |
+| `rsa_ladder` | 64 | fails | d recovered | 2,688 |
+| `rsa_blind` with r = 1 (control) | 0 | fails | d recovered | 24 |
+| `rsa_blind`, fresh r | 0 | fails | **fails** at 20,000 traces | - |
+
+- **The ladder stops SPA but not CPA.** Every step does the same operations, but the values it computes are predictable from the known ciphertext.
+- **Base blinding stops CPA.** The control with r = 1 falls like the ladder, so it is the blinding that protects.
+- **Timing gives nothing.** No core's latency depends on d's value; `rsa_basic`'s depends only on d's bit length. So this is power analysis, not a timing attack.
+- **Alignment favours the attacker.** `rsa_blind`'s exponentiation starts at an r-dependent cycle, and the harness hands the attacker perfect alignment anyway.
+
 What this does not show:
 - Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
 - Glitches. Verilator evaluates settled values, but FPGA logic glitches can combine masked values. A noiseless simulation also cannot measure the benefit of hiding, which works by adding noise.
 - The interface. The window starts after the inputs are applied, and top-level ports are not sample points: every variant receives an unmasked plaintext and returns the ciphertext, which the test would trivially flag.
-- RSA. The RSA designs are not assessed yet.
+- RSA with TVLA. The RSA cores are attacked above but have no leakage test (beads `fpga-b45`).
 
 ## PQC software baseline
 `sw/pqc/` builds the pq-crystals reference ML-KEM (FIPS 203) and ML-DSA (FIPS 204) code (submodules in `third_party/`) for all six parameter sets and checks it against NIST's ACVP test vectors (key generation, encapsulation, decapsulation with valid and modified ciphertexts, deterministic and hedged signing, and verification of valid and modified signatures). This is the "no accelerator" baseline that custom instructions will be measured against.
@@ -159,6 +180,8 @@ make cpa_traces # Simulated AES power traces (Verilator)
 make cpa        # Correlation power analysis key recovery on them (Python numpy, cryptography)
 make dfa_faults # Fault injection into the AES cores (Verilator)
 make dfa        # Differential fault analysis key recovery on the results (Python cryptography)
+make sca_rsa_traces # Simulated power traces of the RSA cores (Verilator)
+make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```

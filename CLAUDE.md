@@ -68,6 +68,7 @@ make cpa_traces # record simulated AES power traces (Verilator image) -> build/c
 make cpa        # correlation power analysis on them (native numpy) -> results/cpa_aes.md
 make dfa_faults # inject faults into aes_basic / aes_fault state registers (Verilator image) -> build/dfa/
 make dfa        # Piret-Quisquater DFA on the released ciphertexts (native) -> results/dfa_aes.md
+make sca_rsa_traces / make sca_rsa  # SPA and ladder CPA on the RSA cores -> results/sca_rsa.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)

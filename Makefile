@@ -32,7 +32,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces dfa dfa_faults pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa example
 
@@ -213,6 +213,39 @@ dfa:
 	if [ -n "$$failed" ]; then echo "DFA FAILED:$$failed"; exit 1; fi; \
 	echo "DFA: every case matched its expected result -> results/dfa_aes.md"
 
+# Power analysis of the RSA exponentiation cores (beads fpga-3qk.4): record traces
+# (`make sca_rsa_traces`, Verilator image), then SPA / CPA (`make sca_rsa`, native numpy).
+# name:design:define:attack core:traces:sigma:expected SPA:expected CPA (- = not run)
+SCA_RSA_VARIANTS = rsa_basic:rsa_basic:RSA_BASIC:basic:2000:0:recover:- \
+	rsa_basic:rsa_basic:RSA_BASIC:basic:4000:64:recover:- \
+	rsa_ladder:rsa_ladder:RSA_LADDER:ladder:2000:0:fail:recover \
+	rsa_ladder:rsa_ladder:RSA_LADDER:ladder:20000:64:fail:recover \
+	rsa_blind_r1:rsa_blind:RSA_BLIND_R1:ladder:2000:0:fail:recover \
+	rsa_blind:rsa_blind:RSA_BLIND:ladder:20000:0:fail:fail
+SCA_RSA_DIRS = obj_dir_sca_rsa_basic obj_dir_sca_rsa_ladder obj_dir_sca_rsa_blind_r1 obj_dir_sca_rsa_blind
+sca_rsa_traces:
+	@mkdir -p build/sca_rsa; \
+	for v in $(SCA_RSA_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); b=$$1; d=$$2; def=$$3; n=$$5; sg=$$6; \
+		[ -x obj_dir_sca_$$b/Vsca ] || $(VERILATOR) $(VFLAGS) --public-flat-rw -Wno-UNOPTFLAT --top-module $$d \
+			--Mdir obj_dir_sca_$$b -CFLAGS -D$$def -CFLAGS -I$(CURDIR)/testbenches -o Vsca \
+			./designs/$$d.v ./testbenches/sca_rsa.cpp > /dev/null || exit 1; \
+		./obj_dir_sca_$$b/Vsca build/sca_rsa/$${b}_s$$sg.sca $$n $$sg || exit 1; \
+	done
+sca_rsa:
+	@rm -f build/sca_rsa/results.jsonl; failed=""; \
+	for v in $(SCA_RSA_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); b=$$1; core=$$4; sg=$$6; spa=$$7; cpa=$$8; \
+		f=build/sca_rsa/$${b}_s$$sg.sca; \
+		[ -f $$f ] || { echo "$$f missing: run make sca_rsa_traces first"; exit 1; }; \
+		exp="--expect-spa $$spa"; [ "$$cpa" = "-" ] || exp="$$exp --expect-cpa $$cpa"; \
+		python3 -I scripts/sca_rsa.py $$f --core $$core --name $$b --sigma $$sg $$exp \
+			--json build/sca_rsa/results.jsonl || failed="$$failed $$b/$$sg"; \
+	done; \
+	python3 -I scripts/sca_rsa.py --report build/sca_rsa/results.jsonl > results/sca_rsa.md; \
+	if [ -n "$$failed" ]; then echo "SCA RSA FAILED:$$failed"; exit 1; fi; \
+	echo "SCA RSA: every variant matched its expected result -> results/sca_rsa.md"
+
 # Simulated first-order leakage assessment (TVLA) of the AES variants, beads fpga-aq3.
 # Separate builds: --public-flat-rw exposes every internal signal to the harness (keeping
 # them all public makes Verilator see a bit-level false loop in aes_key_step: UNOPTFLAT).
@@ -329,4 +362,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa

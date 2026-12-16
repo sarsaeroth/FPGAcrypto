@@ -32,7 +32,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa example
 
@@ -292,6 +292,22 @@ pqc: pqc_vectors
 pqc_rv64: pqc_vectors
 	$(RISCV_DOCKER) -c 'make -C sw/pqc all ise CC=$$CC OUT=../../build/pqc/rv64 LDFLAGS=-static'
 	@for s in $(PQC_SETS); do qemu-riscv64 ./build/pqc/rv64/$$s kat || exit 1; done
+
+# Side-channel traces of software on gem5 (beads fpga-3qk.1): run a program with instruction
+# tracing, turn each marked window into a leakage trace (scripts/gem5_leakage.py), attack it
+# with the same script as the RTL traces. Writes results/sca_gem5.md.
+GEM5_TRACE_FLAGS = --debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol --debug-file=trace.out.gz
+SCA_SW_TRACES ?= 500
+sca_gem5:
+	@mkdir -p build/sca
+	$(RISCV_DOCKER) -c '$$CC -O2 -fno-tree-loop-distribute-patterns -Wall -Wextra -static -o build/sca/aes_sw sw/sca/aes_sw.c'
+	$(GEM5_RISCV) -re --outdir=build/sca/run_aes_sw $(GEM5_TRACE_FLAGS) configs/riscv_se.py --cpu minor \
+		build/sca/aes_sw $(SCA_SW_TRACES) > /dev/null
+	python3 -I scripts/gem5_leakage.py build/sca/run_aes_sw/trace.out.gz build/sca/run_aes_sw/simout.txt build/sca/aes_sw.cpa
+	@printf '' > build/sca/results.jsonl
+	python3 -I scripts/cpa_aes.py build/sca/aes_sw.cpa --name "software AES (gem5)" --expect recover \
+		--json build/sca/results.jsonl
+	python3 -I scripts/cpa_report.py build/sca/results.jsonl --platform gem5 > results/sca_gem5.md
 
 # Apply the PQC instruction-set extension to the gem5 submodule (idempotent); rebuild gem5 after
 gem5_patch:

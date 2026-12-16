@@ -69,6 +69,7 @@ make cpa        # correlation power analysis on them (native numpy) -> results/c
 make dfa_faults # inject faults into aes_basic / aes_fault state registers (Verilator image) -> build/dfa/
 make dfa        # Piret-Quisquater DFA on the released ciphertexts (native) -> results/dfa_aes.md
 make sca_rsa_traces / make sca_rsa  # SPA and ladder CPA on the RSA cores -> results/sca_rsa.md
+make sca_gem5   # software leakage traces from gem5's instruction trace + CPA -> results/sca_gem5.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
@@ -155,6 +156,11 @@ make clean
   counts success only if the recovered key encrypts recorded plaintexts under OpenSSL. A protected
   design's "fail" needs a positive control the same attack breaks (`aes_mask_fixed`), or it may only
   mean the model does not fit the design.
+- gem5 leakage (`scripts/gem5_leakage.py`): needs `--debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol`
+  (without ExecUser gem5 traces nothing in SE mode). Bracket each operation with `sca_begin()`/`sca_end()`
+  (`sw/sca/sca_markers.h`); windows must have equal instruction counts. Build with
+  `-fno-tree-loop-distribute-patterns`, or GCC turns copy loops into glibc `memcpy` calls inside the
+  window. Repeated identical trace lines (SE-mode first-touch page faults) are dropped.
 - `make dfa` faults the designs by writing their registers through `find_var()` (`sca_trace.h`),
   so a design needs no fault hooks; it needs `state` and `round` registers per lane (`kLanes` in
   `testbenches/dfa_aes.cpp`).

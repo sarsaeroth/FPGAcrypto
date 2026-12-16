@@ -18,6 +18,8 @@ every key byte guess by its best Pearson correlation (max |rho| over the samples
          traces (aes_mask with a fixed mask: c = m', c' = T[0]) flips that bit iff it differs
          from a constant, which only changes the sign of the correlation. Fresh random masks
          make it uncorrelated.
+  hw:    HW(SBOX[pt[i] ^ k]), the S-box output value itself: what software leaks when it
+         loads or stores the looked-up byte (gem5 traces from scripts/gem5_leakage.py).
 
 The key counts as recovered if any attack yields it.
 
@@ -109,7 +111,7 @@ def load(path):
     return key, t["pt"], t["ct"], t["x"].astype(np.float64)
 
 
-MODELS = ("last", "first", "bit")
+MODELS = ("last", "first", "bit", "hw")
 
 
 def model_columns(model_name, i, pt, ct, ct_prev):
@@ -124,6 +126,8 @@ def model_columns(model_name, i, pt, ct, ct_prev):
     out = fwd[pt[:, i:i + 1] ^ guesses[None, :]]            # SBOX[pt ^ k]
     if model_name == "first":
         return HW[out ^ fwd[ct_prev[:, i:i + 1]]]
+    if model_name == "hw":
+        return HW[out]
     bits = (out[:, :, None] >> np.arange(8)[None, None, :]) & 1
     return bits.reshape(len(pt), 256 * 8).astype(np.float64)
 
@@ -220,7 +224,7 @@ def main():
         checkpoints.append(c)
         c = max(c + 1, int(round(c * 1.25)))
     checkpoints.append(n)
-    right = {"last": k10, "first": key, "bit": key}
+    right = {"last": k10, "first": key, "bit": key, "hw": key}
     history = []
     for c, scores in run_attacks(pt, ct, x, checkpoints):
         h = {"traces": c, "recovered": False}

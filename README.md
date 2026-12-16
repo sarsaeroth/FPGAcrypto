@@ -95,6 +95,11 @@ Results (`results/sca_rsa.md`):
 - **Timing gives nothing.** No core's latency depends on d's value; `rsa_basic`'s depends only on d's bit length. So this is power analysis, not a timing attack.
 - **Alignment favours the attacker.** `rsa_blind`'s exponentiation starts at an r-dependent cycle, and the harness hands the attacker perfect alignment anyway.
 
+### Software on gem5
+gem5 does not model power, so `make sca_gem5` derives leakage from its instruction trace: one sample per committed instruction, the Hamming distance between consecutive result values (the result bus of an in-order core), in the style of instruction-level leakage simulators such as ELMO. `scripts/gem5_leakage.py` cuts one window per operation at marker functions (`sw/sca/sca_markers.h`). It writes the same trace format as the RTL harness, so `scripts/cpa_aes.py` attacks software and hardware with the same code. It also refuses traces whose windows differ in length, since data-dependent control flow is a timing leak in its own right.
+
+As a check of the method, a naive table-based software AES (`sw/sca/aes_sw.c`) gives up its key in 118 traces (`results/sca_gem5.md`). Custom instructions leak here only through their result values; the units' internal switching is the RTL's.
+
 What this does not show:
 - Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
 - Glitches. Verilator evaluates settled values, but FPGA logic glitches can combine masked values. A noiseless simulation also cannot measure the benefit of hiding, which works by adding noise.
@@ -182,6 +187,7 @@ make dfa_faults # Fault injection into the AES cores (Verilator)
 make dfa        # Differential fault analysis key recovery on the results (Python cryptography)
 make sca_rsa_traces # Simulated power traces of the RSA cores (Verilator)
 make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
+make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software AES)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```

@@ -20,10 +20,10 @@ index ab43e7c..4a95738 100644
          ss << ", " << registerName(srcRegIdx(1));
      if (_numSrcRegs >= 3)
 diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
-index 5252e9d..f358238 100644
+index 5252e9d..1bbdba0 100644
 --- a/src/arch/riscv/isa/decoder.isa
 +++ b/src/arch/riscv/isa/decoder.isa
-@@ -1333,6 +1333,129 @@ decode QUADRANT default Unknown::unknown() {
+@@ -1333,6 +1333,138 @@ decode QUADRANT default Unknown::unknown() {
              }
          }
  
@@ -84,10 +84,19 @@ index 5252e9d..f358238 100644
 +                    }}, PqcNttOp);
 +                }
 +            }
++            // fault.arm rs1, rs2: simulation-only fault injection for fault-attack experiments
++            // (beads fpga-3qk.3; pqc_ise.hh faultArm). Not part of the ISE.
++            0x7: decode FUNCT7 {
++                format ROp {
++                    0x0: fault_arm({{
++                        pqc_ise::faultArm(Rs1, Rs2);
++                    }}, IntAluOp);
++                }
++            }
 +            // AES-128 block unit (beads fpga-mu9)
 +            //   aes.wr rs1, rs2: input half rs1 (0 key lo, 1 key hi, 2 pt lo, 3 pt hi) = rs2
 +            //   aes.enc:         encrypt
-+            //   aes.rd rd, rs1:  rd = ciphertext half rs1 (0 lo, 1 hi)
++            //   aes.rd rd, rs1:  rd = ciphertext half rs1 (0 lo, 1 hi), 2: error flag (aes_fault)
 +            0x3: decode FUNCT7 {
 +                format ROp {
 +                    0x0: aes_wr({{
@@ -100,10 +109,10 @@ index 5252e9d..f358238 100644
 +                        pqc_ise::aesEncrypt();
 +                    }}, AesUnitOp);
 +                    0x2: aes_rd({{
-+                        if (Rs1 >= 2)
++                        if (Rs1 >= 3)
 +                            return std::make_shared<IllegalInstFault>(
-+                                "aes.rd index >= 2", machInst);
-+                        Rd = pqc_ise::aesOut[Rs1];
++                                "aes.rd index >= 3", machInst);
++                        Rd = Rs1 == 2 ? pqc_ise::aesError : pqc_ise::aesOut[Rs1];
 +                    }}, AesUnitIoOp);
 +                }
 +            }
@@ -153,6 +162,17 @@ index 5252e9d..f358238 100644
          0x03: decode FUNCT3 {
              format FenceOp {
                  0x0: fence({{
+@@ -2376,7 +2508,9 @@ decode QUADRANT default Unknown::unknown() {
+                     0x1b: decode BS {
+                         0x0: decode RVTYPE {
+                             0x1: aes64esm({{
+-                                Rd_sd = _rvk_emu_aes64esm(Rs1_sd, Rs2_sd);
++                                // fault hook: FPGAcrypto fault.arm target 0
++                                Rd_sd = pqc_ise::faultZkne(
++                                    _rvk_emu_aes64esm(Rs1_sd, Rs2_sd));
+                             }});
+                         }
+                     }
 diff --git a/src/arch/riscv/isa/includes.isa b/src/arch/riscv/isa/includes.isa
 index b4be0e4..feefeb3 100644
 --- a/src/arch/riscv/isa/includes.isa
@@ -167,10 +187,10 @@ index b4be0e4..feefeb3 100644
  #include <string>
 diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
 new file mode 100644
-index 0000000..4c31125
+index 0000000..cf73179
 --- /dev/null
 +++ b/src/arch/riscv/pqc_ise.hh
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,339 @@
 +/*
 + * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
 + * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
@@ -188,6 +208,9 @@ index 0000000..4c31125
 +#define __ARCH_RISCV_PQC_ISE_HH__
 +
 +#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
 +
 +namespace gem5
 +{
@@ -341,6 +364,61 @@ index 0000000..4c31125
 +// state lives here, outside the register file, as the RTL's does.
 +inline uint64_t aesIn[4];   // key lo, key hi, plaintext lo, plaintext hi
 +inline uint64_t aesOut[2];  // ciphertext lo, hi
++inline uint64_t aesError;   // aes_fault: the lanes disagreed, ciphertext withheld (0)
++
++// Fault injection (beads fpga-3qk.3): the attacker's laser or glitch, not part of the ISE,
++// as the RTL testbench's fault_inject port is not part of the core. fault.arm queues a fault
++// for the k-th following execution of its target (k = 0: the next one):
++//   target 0: aes64esm (Zkne): its result is XORed with the value;
++//   target 1: aes.enc: the value's low byte is XORed into state byte pos as it enters
++//             round 9, in lane A (lanes bit 0) and/or lane B (bit 1).
++struct Fault
++{
++    unsigned target, lanes, k, pos;
++    uint64_t value;
++};
++inline std::vector<Fault> faults;
++
++inline void
++faultArm(uint64_t rs1, uint64_t rs2)
++{
++    faults.push_back({unsigned(rs1 & 0xf), unsigned((rs1 >> 4) & 0xf),
++                      unsigned((rs1 >> 8) & 0xff), unsigned((rs1 >> 16) & 0xf), rs2});
++}
++
++// Faults due at this execution of target: XOR of their values per lane (lane 0 = A).
++// The others count down.
++inline void
++faultsDue(unsigned target, uint64_t due[2], unsigned pos[2])
++{
++    due[0] = due[1] = 0;
++    pos[0] = pos[1] = 0;
++    for (auto it = faults.begin(); it != faults.end();) {
++        if (it->target != target) {
++            ++it;
++        } else if (it->k) {
++            --it->k;
++            ++it;
++        } else {
++            for (int l = 0; l < 2; l++) {
++                if (target == 0 || (it->lanes >> l & 1)) {
++                    due[l] ^= it->value;
++                    pos[l] = it->pos;
++                }
++            }
++            it = faults.erase(it);
++        }
++    }
++}
++
++inline uint64_t
++faultZkne(uint64_t result)
++{
++    uint64_t due[2];
++    unsigned pos[2];
++    faultsDue(0, due, pos);
++    return result ^ due[0];
++}
 +
 +inline uint8_t
 +aesXtime(uint8_t x)
@@ -378,8 +456,9 @@ index 0000000..4c31125
 +    return s ^ 0x63;
 +}
 +
++// One AES-128 encryption of aesIn; fault (a byte, at state byte pos) enters round 9.
 +inline void
-+aesEncrypt()
++aesLane(uint8_t fault, unsigned pos, uint8_t out[16])
 +{
 +    uint8_t k[16], s[16], t[16];
 +    for (int i = 0; i < 16; i++) {
@@ -389,6 +468,8 @@ index 0000000..4c31125
 +    static const uint8_t rcon[10] = {0x01, 0x02, 0x04, 0x08, 0x10,
 +                                     0x20, 0x40, 0x80, 0x1b, 0x36};
 +    for (int round = 1; round <= 10; round++) {
++        if (round == 9)
++            s[pos] ^= fault;
 +        // Next round key
 +        uint8_t w[4] = {aesSbox(k[13]), aesSbox(k[14]), aesSbox(k[15]),
 +                        aesSbox(k[12])};
@@ -413,9 +494,33 @@ index 0000000..4c31125
 +        for (int i = 0; i < 16; i++)
 +            s[i] = t[i] ^ k[i];
 +    }
++    memcpy(out, s, 16);
++}
++
++// The unit follows the RTL core behind it (configs/riscv_se.py --ise-aes sets
++// FPGACRYPTO_AES_CORE): aes_fault computes two lanes and releases the ciphertext only if
++// they agree, as designs/aes_fault.v does; the other cores have one lane.
++inline void
++aesEncrypt()
++{
++    uint64_t due[2];
++    unsigned pos[2];
++    faultsDue(1, due, pos);
++    const char *core = std::getenv("FPGACRYPTO_AES_CORE");
++    bool dual = core && !std::strcmp(core, "aes_fault");
++    uint8_t a[16], b[16];
++    aesLane((uint8_t)due[0], pos[0], a);
++    aesError = 0;
++    if (dual) {
++        aesLane((uint8_t)due[1], pos[1], b);
++        if (memcmp(a, b, 16)) {
++            memset(a, 0, 16);
++            aesError = 1;
++        }
++    }
 +    aesOut[0] = aesOut[1] = 0;
 +    for (int i = 0; i < 16; i++)
-+        aesOut[i / 8] |= (uint64_t)s[i] << (8 * (i % 8));
++        aesOut[i / 8] |= (uint64_t)a[i] << (8 * (i % 8));
 +}
 +
 +} // namespace pqc_ise

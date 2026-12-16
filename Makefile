@@ -32,7 +32,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa example
 
@@ -296,10 +296,10 @@ pqc_rv64: pqc_vectors
 # AES software vs ISEs on gem5 (beads fpga-mu9): byte-oriented and T-table software, the
 # RISC-V Zkne round instructions, and the block-level AES unit behind each RTL core. Needs
 # gem5 rebuilt after make gem5_patch. Writes results/aes_ise_gem5.md.
-AES_SW_VARIANTS = sw: ttable:-DAES_TTABLE zkne:-DAES_ZKNE unit:-DAES_UNIT
+AES_SW_VARIANTS = sw: ttable:-DAES_TTABLE zkne:-DAES_ZKNE unit:-DAES_UNIT zkne_dup:-DAES_ZKNE~-DAES_DUP
 aes_sw_rv64:
 	@mkdir -p build/sca
-	$(RISCV_DOCKER) -c 'for v in $(AES_SW_VARIANTS); do n=$${v%%:*}; d=$${v#*:}; \
+	$(RISCV_DOCKER) -c 'for v in $(AES_SW_VARIANTS); do n=$${v%%:*}; d=$${v#*:}; d=$${d//\~/ }; \
 		$$CC -O2 -fno-tree-loop-distribute-patterns -Wall -Wextra -static $$d -o build/sca/aes_$$n sw/sca/aes_sw.c || exit 1; done'
 aes_ise_gem5: aes_sw_rv64
 	GEM5="$(GEM5_RISCV)" bash scripts/run_aes_ise_gem5.sh
@@ -309,6 +309,12 @@ aes_ise_gem5: aes_sw_rv64
 # (scripts/gem5_leakage.py) -> the same CPA as the RTL traces. Writes results/sca_gem5.md.
 sca_gem5: aes_sw_rv64
 	GEM5="$(GEM5_RISCV)" bash scripts/run_sca_gem5.sh
+
+# Differential fault analysis of AES instructions on gem5 (beads fpga-3qk.3): faulted Zkne
+# software with and without encrypt-twice-and-compare, and the AES block unit behind aes_basic
+# and aes_fault. Writes results/dfa_gem5.md.
+dfa_gem5: aes_sw_rv64
+	GEM5="$(GEM5_RISCV)" bash scripts/run_dfa_gem5.sh
 
 # Apply the PQC instruction-set extension to the gem5 submodule (idempotent); rebuild gem5 after
 gem5_patch:

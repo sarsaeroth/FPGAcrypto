@@ -74,6 +74,19 @@ Each cycle already carries about 50 bit flips of algorithmic noise from the rest
 
 The last row is the documented limit of duplication: two separate, precisely timed, identical faults defeat it.
 
+The same attack on the instruction side, on gem5 (`make dfa_gem5`, `results/dfa_gem5.md`). gem5 has no fault injector, so the patch adds a simulation-only `fault.arm` instruction. It is the attacker's laser, the counterpart of the testbench's `fault_inject` port, and not part of the ISE. It XORs a random byte into the state entering round 9: for Zkne, into the result of a round-8 `aes64esm`; for the block unit, into the unit's state. The unit's functional model follows its core, so behind `aes_fault` it computes two lanes and withholds the ciphertext if they differ. The software countermeasure for Zkne is the usual one: encrypt twice and compare (`-DAES_DUP`).
+
+| target | fault | faulty ciphertexts released | key recovered |
+|---|---|---|---|
+| Zkne software | one byte | 32 | yes, from 11 faults |
+| Zkne, encrypt twice and compare | one byte, one copy | 0 (all detected) | no |
+| Zkne, encrypt twice and compare | the same fault in both copies | 32 | **yes**, from 11 faults |
+| block unit, `aes_basic` | one byte | 32 | yes, from 11 faults |
+| block unit, `aes_fault` | one byte, one lane | 0 (all detected) | no |
+| block unit, `aes_fault` | the same fault in both lanes | 32 | **yes**, from 11 faults |
+
+Software redundancy has the same limit as hardware duplication, and it nearly doubles the cost of every block: 175 cycles instead of 94 for Zkne (`results/aes_ise_gem5.md`). The clock glitch has no instruction-level counterpart here: its detection in `aes_fault` depends on the RTL's lane timing, which the functional model does not have.
+
 ### RSA: simple and correlation power analysis
 `make sca_rsa_traces` / `make sca_rsa` attack the private-key exponentiation of the toy RSA cores (n = 848925767, 29-bit d), with the same per-cycle Hamming-distance power model. Each trace decrypts a random ciphertext the attacker knows. Two attacks:
 - **SPA**: read the exponent bits off the averaged trace (the operation sequence depends only on d).
@@ -180,14 +193,15 @@ To check the method on a case with a published answer, `make aes_ise_gem5` times
 - RISC-V's standard scalar AES extension (Zkne, the round-level counterpart of AES-NI, already in gem5);
 - a block-level AES unit as custom instructions (`aes.wr` / `aes.enc` / `aes.rd`) behind each RTL core.
 
-| implementation | cycles per block | vs T-table |
-|---|---|---|
-| T-table software | 769 | 1.0x |
-| Zkne | 71 | **10.8x** |
-| block unit, `aes_basic`, CPU clock / ECP5 clock | 20 / 138 | 38.5x / 5.6x |
-| block unit, `aes_mask`, CPU clock / ECP5 clock | 285 / 3,377 | 2.7x / 0.2x |
+| implementation | cycles per block | instructions | vs T-table (cycles) |
+|---|---|---|---|
+| T-table software | 754 | 1,266 | 1.0x |
+| Zkne | 94 | 100 | **8.0x** |
+| Zkne, encrypt twice and compare | 175 | 222 | 4.3x |
+| block unit, `aes_basic`, CPU clock / ECP5 clock | 25 / 143 | 23 | 30.2x / 5.3x |
+| block unit, `aes_mask`, CPU clock / ECP5 clock | 290 / 3,382 | 23 | 2.6x / 0.2x |
 
-Marshall et al. (["The design of scalar AES Instruction Set Extensions for RISC-V"](https://tches.iacr.org/index.php/TCHES/article/view/8729), TCHES 2021) report about 10x for the 64-bit ISE over T-table software, which gem5 reproduces. The masked unit's cost is its 256-cycle table recomputation on every block: at the FPGA clock that makes it slower than software.
+Each implementation is timed as one function call, which loads its round keys per block. The abstract of Marshall et al. (["The design of scalar AES Instruction Set Extensions for RISC-V"](https://tches.iacr.org/index.php/TCHES/article/view/8729), TCHES 2021) reports about 10x for the 64-bit ISE over T-table software. gem5 gives 8.0x in cycles and 12.7x in instructions, the same order. The paper's own tables were not checked (its PDF was not reachable from here). The masked unit's cost is its 256-cycle table recomputation on every block: at the FPGA clock that makes it slower than software.
 
 ## Timing method
 Hardware timing and system timing are measured separately and never mixed:
@@ -210,6 +224,7 @@ make cpa_traces # Simulated AES power traces (Verilator)
 make cpa        # Correlation power analysis key recovery on them (Python numpy, cryptography)
 make dfa_faults # Fault injection into the AES cores (Verilator)
 make dfa        # Differential fault analysis key recovery on the results (Python cryptography)
+make dfa_gem5   # The same attack on faulted Zkne software and the AES block unit on gem5
 make sca_rsa_traces # Simulated power traces of the RSA cores (Verilator)
 make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
 make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software AES)

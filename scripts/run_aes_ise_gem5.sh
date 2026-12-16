@@ -6,7 +6,7 @@
 # RV64. Then the block-level AES unit (aes.wr / aes.enc / aes.rd) behind each RTL core,
 # with its latency from results/hw_latency.json under both coupling models.
 # Every ciphertext is checked against OpenSSL (Python cryptography).
-# Needs build/sca/aes_{sw,ttable,zkne,unit} (make aes_ise_gem5 builds them) and gem5 patched.
+# Needs build/sca/aes_{sw,ttable,zkne,zkne_dup,unit} (make aes_ise_gem5 builds them) and gem5 patched.
 # Usage: scripts/run_aes_ise_gem5.sh [blocks]
 set -euo pipefail
 n=${1:-200}
@@ -40,6 +40,7 @@ PY
     run software build/sca/aes_sw
     run ttable build/sca/aes_ttable
     run zkne build/sca/aes_zkne
+    run zkne_dup build/sca/aes_zkne_dup
     for core in aes_basic aes_mask aes_hiding aes_fault; do
         for m in same own; do
             run "unit_${core}_$m" build/sca/aes_unit --ise "$m" --ise-aes "$core"
@@ -57,11 +58,16 @@ print("One AES-128 block encryption, key already expanded / loaded; median of rd
 print("over the blocks, measurement overhead subtracted. Every ciphertext checked against OpenSSL.\n")
 print("**Calibration.** Marshall et al., \"The design of scalar AES Instruction Set Extensions for")
 print("RISC-V\" (TCHES 2021(1)), report about 10x for AES-128 encryption with the RV64 scalar ISE over")
-print(f"a T-table software baseline. Here: **{tt / rows['zkne'][0]:.1f}x** (T-table {tt} cycles, Zkne {rows['zkne'][0]}).\n")
+ti, zc, zi = rows["ttable"][1], rows["zkne"][0], rows["zkne"][1]
+print(f"a T-table software baseline (abstract; the paper's tables were not checked here). Here:")
+print(f"**{tt / zc:.1f}x in cycles** (T-table {tt}, Zkne {zc}) and **{ti / zi:.1f}x in instructions** ({ti} vs")
+print(f"{zi}). Each implementation is timed as one call, which loads its round keys per block; with")
+print("the encryption inlined into the timing loop, Zkne took 71 cycles (10.8x).\n")
 names = {
     "software": "byte-oriented software (naive)",
     "ttable": "T-table software (OpenSSL-style C)",
     "zkne": "Zkne round instructions (aes64esm / aes64es)",
+    "zkne_dup": "Zkne, encrypt twice and compare (fault countermeasure)",
 }
 print("| implementation | cycles | instructions | speedup over T-table |")
 print("|---|---|---|---|")

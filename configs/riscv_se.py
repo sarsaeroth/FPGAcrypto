@@ -23,6 +23,7 @@ out of order.
 """
 import argparse
 import json
+import os
 
 from gem5.components.boards.simple_board import SimpleBoard
 from gem5.components.cachehierarchies.classic.private_l1_private_l2_cache_hierarchy import (
@@ -51,6 +52,8 @@ parser.add_argument("binary")
 parser.add_argument("args", nargs=argparse.REMAINDER)
 args = parser.parse_args()
 
+# The AES block unit's functional model follows its core (aes_fault: two lanes, compared)
+os.environ["FPGACRYPTO_AES_CORE"] = args.ise_aes
 if args.ise != "none":
     if args.cpu != "minor":
         parser.error("--ise needs --cpu minor")

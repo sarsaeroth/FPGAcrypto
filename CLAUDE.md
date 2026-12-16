@@ -73,6 +73,7 @@ make cpa_traces # record simulated AES power traces (Verilator image) -> build/c
 make cpa        # correlation power analysis on them (native numpy) -> results/cpa_aes.md
 make dfa_faults # inject faults into aes_basic / aes_fault state registers (Verilator image) -> build/dfa/
 make dfa        # Piret-Quisquater DFA on the released ciphertexts (native) -> results/dfa_aes.md
+make dfa_gem5   # the same DFA on Zkne software (+ encrypt-twice) and the AES block unit on gem5 -> results/dfa_gem5.md
 make sca_rsa_traces / make sca_rsa  # SPA and ladder CPA on the RSA cores -> results/sca_rsa.md
 make sca_gem5   # software leakage traces from gem5's instruction trace + CPA -> results/sca_gem5.md
 make aes_ise_gem5 # AES: byte / T-table software, Zkne, AES block unit per RTL core -> results/aes_ise_gem5.md
@@ -175,6 +176,9 @@ make clean
 - `make dfa` faults the designs by writing their registers through `find_var()` (`sca_trace.h`),
   so a design needs no fault hooks; it needs `state` and `round` registers per lane (`kLanes` in
   `testbenches/dfa_aes.cpp`).
+  On gem5, faults come from the patch's simulation-only `fault.arm` (custom-0 funct3 7; pqc_ise.hh
+  `faultArm`): it queues an XOR for the k-th following `aes64esm` result or `aes.enc` round-9 state.
+  It is the attacker, not the ISE. The block unit's model follows `--ise-aes` (`aes_fault`: two lanes).
 - `make tvla` is the side-channel check: fixed-vs-random t-test on per-cycle Hamming distance of
   every internal signal (`--public-flat-rw` builds in `obj_dir_tvla_*`). Each variant has an
   expected result in `TVLA_VARIANTS`; `aes_basic` and fixed-mask `aes_mask` are positive controls

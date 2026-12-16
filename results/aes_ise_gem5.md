@@ -6,18 +6,22 @@ over the blocks, measurement overhead subtracted. Every ciphertext checked again
 
 **Calibration.** Marshall et al., "The design of scalar AES Instruction Set Extensions for
 RISC-V" (TCHES 2021(1)), report about 10x for AES-128 encryption with the RV64 scalar ISE over
-a T-table software baseline. Here: **10.8x** (T-table 769 cycles, Zkne 71).
+a T-table software baseline (abstract; the paper's tables were not checked here). Here:
+**8.0x in cycles** (T-table 754, Zkne 94) and **12.7x in instructions** (1266 vs
+100). Each implementation is timed as one call, which loads its round keys per block; with
+the encryption inlined into the timing loop, Zkne took 71 cycles (10.8x).
 
 | implementation | cycles | instructions | speedup over T-table |
 |---|---|---|---|
-| byte-oriented software (naive) | 5465 | 6439 | 0.1x |
-| T-table software (OpenSSL-style C) | 769 | 1252 | 1.0x |
-| Zkne round instructions (aes64esm / aes64es) | 71 | 91 | 10.8x |
-| block unit, `aes_basic`, CPU clock | 20 | 17 | 38.5x |
-| block unit, `aes_basic`, ECP5 clock | 138 | 17 | 5.6x |
-| block unit, `aes_mask`, CPU clock | 285 | 17 | 2.7x |
-| block unit, `aes_mask`, ECP5 clock | 3377 | 17 | 0.2x |
-| block unit, `aes_hiding`, CPU clock | 20 | 17 | 38.5x |
-| block unit, `aes_hiding`, ECP5 clock | 153 | 17 | 5.0x |
-| block unit, `aes_fault`, CPU clock | 21 | 17 | 36.6x |
-| block unit, `aes_fault`, ECP5 clock | 272 | 17 | 2.8x |
+| byte-oriented software (naive) | 5609 | 6289 | 0.1x |
+| T-table software (OpenSSL-style C) | 754 | 1266 | 1.0x |
+| Zkne round instructions (aes64esm / aes64es) | 94 | 100 | 8.0x |
+| Zkne, encrypt twice and compare (fault countermeasure) | 175 | 222 | 4.3x |
+| block unit, `aes_basic`, CPU clock | 25 | 23 | 30.2x |
+| block unit, `aes_basic`, ECP5 clock | 143 | 23 | 5.3x |
+| block unit, `aes_mask`, CPU clock | 290 | 23 | 2.6x |
+| block unit, `aes_mask`, ECP5 clock | 3382 | 23 | 0.2x |
+| block unit, `aes_hiding`, CPU clock | 25 | 23 | 30.2x |
+| block unit, `aes_hiding`, ECP5 clock | 158 | 23 | 4.8x |
+| block unit, `aes_fault`, CPU clock | 26 | 23 | 29.0x |
+| block unit, `aes_fault`, ECP5 clock | 277 | 23 | 2.7x |

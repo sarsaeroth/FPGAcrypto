@@ -15,7 +15,7 @@ model: a key that survives here may still fall to higher-order or glitch-based a
 
 | design | sigma | traces | key recovered | traces to disclosure | mean rank of the right key byte (last / first / bit / hw / lasthw) |
 |---|---|---|---|---|---|
-| byte-oriented software | 0 | 500 | yes | 10 | 137.0 / 133.4 / 1.0 / 1.0 / 1.0 |
-| T-table software | 0 | 1000 | yes | 10 | 112.2 / 129.6 / 32.6 / 2.9 / 1.0 |
-| Zkne (aes64esm / aes64es) | 0 | 3000 | yes | 361 | 99.6 / 130.2 / 138.9 / 124.7 / 1.0 |
-| AES block unit (aes.enc) | 0 | 2000 | no | - | 126.3 / 136.9 / 128.4 / 111.6 / 97.9 |
+| byte-oriented software | 0 | 500 | yes | 10 | 133.8 / 139.7 / 1.0 / 1.0 / 1.0 |
+| T-table software | 0 | 1000 | yes | 10 | 112.4 / 126.6 / 32.6 / 2.9 / 1.0 |
+| Zkne (aes64esm / aes64es) | 0 | 3000 | yes | 361 | 98.3 / 127.8 / 139.8 / 126.1 / 1.0 |
+| AES block unit (aes.enc) | 0 | 2000 | no | - | 135.2 / 130.6 / 120.8 / 125.2 / 121.2 |

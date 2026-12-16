@@ -12,8 +12,20 @@
 //              gem5 implements them (one-cycle integer ALU ops).
 //   AES_UNIT   a block-level AES unit as custom instructions (custom-0 funct3 3, gem5 patch;
 //              beads fpga-mu9): the key is written once, then per block two aes.wr, aes.enc,
-//              two aes.rd. Its latency is the RTL core's (configs/riscv_se.py --ise-aes). Encrypts `n` random plaintexts under one random key, each
-// encryption bracketed by sca_begin()/sca_end() so scripts/gem5_leakage.py can cut one trace
+//              two aes.rd. Its latency is the RTL core's (configs/riscv_se.py --ise-aes).
+//   AES_DUP    (with AES_ZKNE) the software fault countermeasure: encrypt twice, compare, and
+//              release nothing (error) if the results differ; the software analogue of
+//              designs/aes_fault.v's duplicated lanes.
+//
+// Fault mode (beads fpga-3qk.3; AES_ZKNE or AES_UNIT builds): aes_x N SEED byte|double runs N
+// experiments, each a clean encryption and a faulted one of the same random plaintext, and
+// prints DFAKEY <key> and DFA <pt> <ct> <faulty ct> <error> lines (scripts/dfa_aes.py input).
+// The fault comes from gem5's simulation-only fault.arm instruction (the attacker, not the
+// victim): a random byte XORed into the state entering round 9 (Zkne: into the result of a
+// round-8 aes64esm). "double": the same fault in both copies (AES_DUP) or both lanes
+// (aes_fault behind the unit), the two separately timed faults the RTL also uses. Encrypts `n` random plaintexts under one random key, each
+// encryption (one noinline call, so the cost does not depend on the harness around it)
+// bracketed by sca_begin()/sca_end() so scripts/gem5_leakage.py can cut one trace
 // window per encryption out of gem5's instruction trace. After the last one it prints
 //   SKIP <n>     (leading marker windows that are not encryptions)
 //   KEY <hex>
@@ -26,6 +38,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define SCA_MARKERS_IMPL
 #include "sca_markers.h"
@@ -69,7 +82,7 @@ static void expand_key(const uint8_t key[16], uint8_t rk[176]) {
 
 #if !defined(AES_ZKNE) && !defined(AES_TTABLE) && !defined(AES_UNIT)
 // State in FIPS byte order: s[r + 4c]
-static void encrypt(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
+__attribute__((noinline)) static void encrypt(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
     uint8_t s[16], t[16];
     for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
     for (int round = 1; round <= 10; round++) {
@@ -107,7 +120,7 @@ static uint32_t load32be(const uint8_t *p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-static void encrypt_ttable(const uint32_t rk[44], const uint8_t in[16], uint8_t out[16]) {
+__attribute__((noinline)) static void encrypt_ttable(const uint32_t rk[44], const uint8_t in[16], uint8_t out[16]) {
     uint32_t s0 = load32be(in) ^ rk[0], s1 = load32be(in + 4) ^ rk[1];
     uint32_t s2 = load32be(in + 8) ^ rk[2], s3 = load32be(in + 12) ^ rk[3], t0, t1, t2, t3;
     for (int r = 1; r < 10; r++) {
@@ -135,7 +148,7 @@ static void encrypt_ttable(const uint32_t rk[44], const uint8_t in[16], uint8_t 
 #define AES_ENC() __asm__ volatile(".insn r CUSTOM_0, 3, 1, x0, x0, x0" ::: "memory")
 #define AES_RD(rd, i) __asm__ volatile(".insn r CUSTOM_0, 3, 2, %0, %1, x0" : "=r"(rd) : "r"((uint64_t)(i)))
 
-static void encrypt_unit(const uint8_t in[16], uint8_t out[16]) {
+__attribute__((noinline)) static void encrypt_unit(const uint8_t in[16], uint8_t out[16]) {
     uint64_t lo, hi;
     AES_WR(2, *(const uint64_t *)(const void *)in);
     AES_WR(3, *(const uint64_t *)(const void *)(in + 8));
@@ -144,6 +157,12 @@ static void encrypt_unit(const uint8_t in[16], uint8_t out[16]) {
     AES_RD(hi, 1);
     *(uint64_t *)(void *)out = lo;
     *(uint64_t *)(void *)(out + 8) = hi;
+}
+
+static int unit_error(void) {  // aes.rd 2: aes_fault's lanes disagreed (ciphertext withheld)
+    uint64_t err;
+    AES_RD(err, 2);
+    return (int)err;
 }
 #endif
 
@@ -158,7 +177,7 @@ static uint64_t load64(const uint8_t *p) {  // p is 8-byte aligned: one ld (RISC
     return *(const uint64_t *)(const void *)p;
 }
 
-static void encrypt_zkne(const uint64_t rk[22], const uint8_t in[16], uint8_t out[16]) {
+__attribute__((noinline)) static void encrypt_zkne(const uint64_t rk[22], const uint8_t in[16], uint8_t out[16]) {
     uint64_t s0 = load64(in) ^ rk[0], s1 = load64(in + 8) ^ rk[1], n0, n1;
     for (int round = 1; round < 10; round++) {
         AES64ESM(n0, s0, s1);
@@ -173,6 +192,24 @@ static void encrypt_zkne(const uint64_t rk[22], const uint8_t in[16], uint8_t ou
     *(uint64_t *)(void *)out = s0;
     *(uint64_t *)(void *)(out + 8) = s1;
 }
+
+#ifdef AES_DUP
+__attribute__((noinline)) static int encrypt_dup(const uint64_t rk[22], const uint8_t in[16], uint8_t out[16]) {
+    uint64_t a[2], b[2];
+    encrypt_zkne(rk, in, (uint8_t *)a);
+    encrypt_zkne(rk, in, (uint8_t *)b);
+    uint64_t bad = (a[0] ^ b[0]) | (a[1] ^ b[1]);
+    uint64_t keep = (uint64_t)0 - (bad == 0);  // all ones if the copies agree
+    *(uint64_t *)(void *)out = a[0] & keep;
+    *(uint64_t *)(void *)(out + 8) = a[1] & keep;
+    return bad != 0;
+}
+#endif
+#endif
+
+#if defined(AES_ZKNE) || defined(AES_UNIT)
+// fault.arm rs1, rs2 (custom-0 funct3 7): rs1 = target | lanes << 4 | k << 8 | pos << 16
+#define FAULT_ARM(a, v) __asm__ volatile(".insn r CUSTOM_0, 7, 0, x0, %0, %1" ::"r"((uint64_t)(a)), "r"((uint64_t)(v)))
 #endif
 
 static inline uint64_t rdcycle(void) {
@@ -202,6 +239,63 @@ static void hex(const uint8_t *b, int n) {
     for (int i = 0; i < n; i++) printf("%02x", b[i]);
 }
 
+static void hex(const uint8_t *b, int n);
+static uint8_t rnd8(void);
+
+#if defined(AES_ZKNE) || defined(AES_UNIT)
+// One experiment's faulted encryption. Returns the error flag.
+#ifdef AES_ZKNE
+static int encrypt_faulted(const uint64_t *rk64, const uint8_t *pt, uint8_t *ctf, int dbl) {
+    uint64_t k = 14 + (rnd8() & 1);                  // aes64esm #14/#15: round 8, half 0/1
+    uint64_t v = (uint64_t)(rnd8() | 1) << (8 * (rnd8() & 7));  // nonzero byte, random position
+    FAULT_ARM(0 | k << 8, v);
+#ifdef AES_DUP
+    if (dbl) FAULT_ARM(0 | (k + 18) << 8, v);       // the same fault in the second copy
+    return encrypt_dup(rk64, pt, ctf);
+#else
+    (void)dbl;
+    encrypt_zkne(rk64, pt, ctf);
+    return 0;
+#endif
+}
+#else
+static int encrypt_faulted(const uint64_t *rk64, const uint8_t *pt, uint8_t *ctf, int dbl) {
+    (void)rk64;
+    uint64_t pos = rnd8() & 15, v = rnd8() | 1;
+    FAULT_ARM(1 | (dbl ? 3 : 1) << 4 | pos << 16, v);  // lane A, or both lanes
+    encrypt_unit(pt, ctf);
+    return unit_error();
+}
+#endif
+
+static int dfa_main(int n, const uint8_t key[16], const uint64_t *rk64, int dbl) {
+    uint8_t pt[16] __attribute__((aligned(8))), ct[16] __attribute__((aligned(8))), ctf[16] __attribute__((aligned(8)));
+    printf("DFAKEY ");
+    hex(key, 16);
+    printf("\n");
+    for (int e = 0; e < n; e++) {
+        for (int i = 0; i < 16; i++) pt[i] = rnd8();
+#if defined(AES_DUP)
+        if (encrypt_dup(rk64, pt, ct)) return 1;    // no fault armed: must agree
+#elif defined(AES_ZKNE)
+        encrypt_zkne(rk64, pt, ct);
+#else
+        encrypt_unit(pt, ct);
+        if (unit_error()) return 1;
+#endif
+        int err = encrypt_faulted(rk64, pt, ctf, dbl);
+        printf("DFA ");
+        hex(pt, 16);
+        printf(" ");
+        hex(ct, 16);
+        printf(" ");
+        hex(ctf, 16);
+        printf(" %d\n", err);
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     int n = argc > 1 ? atoi(argv[1]) : 100;
     g_rng = argc > 2 ? strtoull(argv[2], NULL, 0) : 0x5ca5eedULL;
@@ -223,6 +317,20 @@ int main(int argc, char **argv) {
         }
         AES_WR(0, k0);
         AES_WR(1, k1);
+    }
+#endif
+#if defined(AES_ZKNE) || defined(AES_UNIT)
+    if (argc > 3) {
+        int dbl = !strcmp(argv[3], "double");
+        if (!dbl && strcmp(argv[3], "byte")) return 2;
+#if defined(AES_ZKNE) && !defined(AES_DUP)
+        if (dbl) return 2;                          // one copy: nothing to fault twice
+#endif
+#ifdef AES_ZKNE
+        return dfa_main(n, key, rk64, dbl);
+#else
+        return dfa_main(n, key, NULL, dbl);
+#endif
     }
 #endif
 #ifdef AES_TTABLE
@@ -248,7 +356,9 @@ int main(int argc, char **argv) {
         c0 = rdcycle();
         i0 = rdinstret();
         sca_begin();
-#if defined(AES_ZKNE)
+#if defined(AES_DUP)
+        if (encrypt_dup(rk64, pt + 16 * t, ct + 16 * t)) return 1;
+#elif defined(AES_ZKNE)
         encrypt_zkne(rk64, pt + 16 * t, ct + 16 * t);
 #elif defined(AES_TTABLE)
         encrypt_ttable(rk32, pt + 16 * t, ct + 16 * t);

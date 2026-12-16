@@ -33,7 +33,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 kyberslash_rv64 kyberslash_gem5 mldsa_fault_rv64 mldsa_fault_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_dup keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 kyberslash_rv64 kyberslash_gem5 mldsa_fault_rv64 mldsa_fault_gem5 mmio_rv64 mmio_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_dup keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_dup ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa example
 
@@ -285,6 +285,14 @@ mldsa_fault_rv64:
 			-o build/sca/mldsa_fault_$$n $(MLDSA_FAULT_SRC) || exit 1; done'
 mldsa_fault_gem5: mldsa_fault_rv64
 	GEM5="$(GEM5_RISCV)" bash scripts/run_mldsa_fault_gem5.sh
+
+# Accelerators as a memory-mapped device vs custom instructions (beads fpga-3qk.8)
+mmio_rv64: pqc_vectors
+	$(RISCV_DOCKER) -c 'make -C sw/pqc mmio CC=$$CC OUT=../../build/pqc/rv64 LDFLAGS=-static && \
+		$$CC -O2 -Wall -Wextra -static -Isw/pqc -o build/pqc/rv64/unit_bench_ise sw/pqc/unit_bench.c && \
+		$$CC -O2 -Wall -Wextra -static -DPQC_ISE_MMIO -Isw/pqc -o build/pqc/rv64/unit_bench_mmio sw/pqc/unit_bench.c'
+mmio_gem5: mmio_rv64
+	GEM5="$(GEM5_RISCV)" bash scripts/run_mmio_gem5.sh
 
 # Differential fault analysis of the AES variants (beads fpga-3qk.3): inject faults
 # (`make dfa_faults`, Verilator image), then attack (`make dfa`, native Python + cryptography).

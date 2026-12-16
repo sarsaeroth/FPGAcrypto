@@ -29,6 +29,12 @@
  *
  * With -DPQC_ISE_EMU the same operations are plain C, so the conversion code around them
  * can be checked natively against ACVP before running on gem5.
+ *
+ * With -DPQC_ISE_MMIO (beads fpga-3qk.8) the same units sit behind a memory-mapped register
+ * file instead (gem5 PqcMmio, configs/riscv_se.py --mmio, mapped at ISE_MMIO_VA): operands
+ * move by uncached loads and stores, a command register starts an operation, and the
+ * software polls a status register. Only the polynomial-level units: a bus round trip per
+ * butterfly or per pw.mul word would be pointless, so ISE_PW_POLY moves whole polynomials.
  */
 #ifndef PQC_ISE_H
 #define PQC_ISE_H
@@ -142,6 +148,52 @@ static inline uint64_t ise_pw_mul(unsigned f, uint64_t x, uint64_t y) {
 }
 #define ISE_PW_MUL(f, x, y) ise_pw_mul((f), (x), (y))
 
+#elif defined(PQC_ISE_MMIO)
+
+#define ISE_MMIO_VA 0x200000000ULL
+#define ISE_MMIO ((volatile uint64_t *)ISE_MMIO_VA)
+/* word offsets (register map: gem5/src/dev/riscv/pqc_mmio.hh) */
+#define ISE_MMIO_CMD 32
+#define ISE_MMIO_STATUS 33
+#define ISE_MMIO_PWERR 34
+#define ISE_MMIO_NP 512
+#define ISE_MMIO_PWA 1024
+#define ISE_MMIO_PWB 1152
+#define ISE_MMIO_PWR 1280
+#define ISE_MMIO_AESIN 1536
+#define ISE_MMIO_AESOUT 1540
+#define ISE_MMIO_AESERR 1542
+
+/* Start a command and wait for it: the fence orders the command store before the status
+ * loads (RISC-V device I/O: fence o,i), then poll. */
+static inline void ise_mmio_cmd(uint64_t c) {
+    ISE_MMIO[ISE_MMIO_CMD] = c;
+    __asm__ volatile("fence o,i" ::: "memory");
+    while (ISE_MMIO[ISE_MMIO_STATUS]) {
+    }
+}
+static inline void ise_kc_wr(uint64_t i, uint64_t v) { ISE_MMIO[i] = v; }
+static inline void ise_kc_perm(void) { ise_mmio_cmd(0x01); }
+static inline uint64_t ise_kc_rd(uint64_t i) { return ISE_MMIO[i]; }
+static inline uint64_t ise_kc_err(void) { return ISE_MMIO[25]; }
+#define ISE_NP_WR(dsa, p, v) (ISE_MMIO[ISE_MMIO_NP + (p)] = (v))
+static inline uint64_t ise_np_rd(uint64_t p) { return ISE_MMIO[ISE_MMIO_NP + p]; }
+#define ISE_NP_NTT(dsa, inv) ise_mmio_cmd(0x10 | (dsa) << 1 | (inv))
+/* Whole polynomial: 4 * groups words (16 groups: ML-KEM, root index = word; 32: ML-DSA) */
+static inline void ise_mmio_pw_poly(uint64_t *r, const uint64_t *a, const uint64_t *b, unsigned n) {
+    for (unsigned k = 0; k < n; k++) {
+        ISE_MMIO[ISE_MMIO_PWA + k] = a[k];
+        ISE_MMIO[ISE_MMIO_PWB + k] = b[k];
+    }
+    ise_mmio_cmd(0x20 | (n == 128));
+    for (unsigned k = 0; k < n; k++) r[k] = ISE_MMIO[ISE_MMIO_PWR + k];
+}
+#define ISE_PW_POLY(r, a, b, groups, F0, F1, F2, F3) ise_mmio_pw_poly((r), (a), (b), 4 * (groups))
+/* AES-128 block unit: halves 0 key lo, 1 key hi, 2 pt lo, 3 pt hi; out 0 lo, 1 hi, 2 error */
+static inline void ise_aes_wr(uint64_t i, uint64_t v) { ISE_MMIO[ISE_MMIO_AESIN + i] = v; }
+static inline void ise_aes_enc(void) { ise_mmio_cmd(0x30); }
+static inline uint64_t ise_aes_rd(uint64_t i) { return ISE_MMIO[ISE_MMIO_AESOUT + i]; }
+
 #else /* real instructions */
 
 /* volatile + "memory": the Keccak unit's state is invisible to the compiler, so these
@@ -182,6 +234,18 @@ static inline uint64_t ise_kc_err(void) { return ise_kc_rd(25); }
           "+r"((x)[4]), "+r"((x)[5]), "+r"((x)[6]), "+r"((x)[7])                  \
         : "r"((z)[0]), "r"((z)[1]), "r"((z)[2]), "r"((z)[3]),                     \
           "r"((z)[4]), "r"((z)[5]), "r"((z)[6]), "r"((z)[7]), "i"(m))
+
+/* AES-128 block unit (aes.wr / aes.enc / aes.rd, funct3 3): halves 0 key lo, 1 key hi,
+ * 2 pt lo, 3 pt hi; out 0 lo, 1 hi, 2 error (aes_fault) */
+static inline void ise_aes_wr(uint64_t i, uint64_t v) {
+    __asm__ volatile(".insn r CUSTOM_0, 3, 0, x0, %0, %1" : : "r"(i), "r"(v) : "memory");
+}
+static inline void ise_aes_enc(void) { __asm__ volatile(".insn r CUSTOM_0, 3, 1, x0, x0, x0" ::: "memory"); }
+static inline uint64_t ise_aes_rd(uint64_t i) {
+    uint64_t v;
+    __asm__ volatile(".insn r CUSTOM_0, 3, 2, %0, %1, x0" : "=r"(v) : "r"(i) : "memory");
+    return v;
+}
 
 /* Polynomial NTT unit. np.wr/np.rd are volatile like the Keccak ones: the unit's memory is
  * invisible to the compiler. */

@@ -23,6 +23,14 @@ fpga-6n1.4) is core pwm_<set>. Moving a Keccak lane or an NTT coefficient pair t
 of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore functional-unit latency,
 and O3 would execute the Keccak unit's hidden-state instructions out of order.
 
+--mmio (with --ise same|own for the clock model; beads fpga-3qk.8) adds the same units as one
+memory-mapped device instead (gem5 PqcMmio, register map in src/dev/riscv/pqc_mmio.hh), for
+binaries built with -DPQC_ISE_MMIO: on the system bus at physical MMIO_PA, uncacheable (the
+cores' PMA), mapped into the process at virtual MMIO_VA (sw/pqc/ise.h ISE_MMIO_VA). Every
+register access takes the path through L1, L2 and the memory bus plus --mmio-latency at the
+device; operations take the unit latencies from results/hw_latency.json, a whole pointwise
+polynomial (n - 1) issue intervals plus the pipeline latency.
+
 --div early-out replaces MinorCPU's fixed 9-cycle integer divider with an early-terminating one
 (beads fpga-3qk.6), as on many real cores: 3 cycles plus one per quotient bit, i.e. plus
 max(0, ceil(log2 rs1) - ceil(log2 rs2) + 1) on the unsigned register values. The extra cycles
@@ -61,6 +69,8 @@ parser.add_argument("--ise-aes", default="aes_basic",
 parser.add_argument("--ise-keccak", default="keccak", choices=["keccak", "keccak_dup"],
                     help="RTL core behind the Keccak unit (keccak_dup: duplicated and compared, error flag)")
 parser.add_argument("--hw-latency", default="results/hw_latency.json")
+parser.add_argument("--mmio", action="store_true", help="add the memory-mapped accelerator (needs --ise same|own)")
+parser.add_argument("--mmio-latency", default="10ns", help="device response latency per register access")
 parser.add_argument("--div", choices=["fixed", "early-out"], default="fixed",
                     help="integer divider: gem5's fixed 9 cycles, or early-out (data-dependent)")
 parser.add_argument("binary")
@@ -72,6 +82,8 @@ os.environ["FPGACRYPTO_AES_CORE"] = args.ise_aes
 os.environ["FPGACRYPTO_KECCAK_CORE"] = args.ise_keccak
 if args.div != "fixed" and args.cpu != "minor":
     parser.error("--div needs --cpu minor")
+if args.mmio and args.ise == "none":
+    parser.error("--mmio needs --ise same|own (the unit latencies' clock model)")
 if args.ise != "none":
     if args.cpu != "minor":
         parser.error("--ise needs --cpu minor")
@@ -157,4 +169,26 @@ if args.ise != "none" or args.div != "fixed":
             MinorDefaultIntFU(), MinorDefaultIntFU(), MinorDefaultIntMulFU(), div_fu,
             MinorDefaultFloatSimdFU(), MinorDefaultPredFU(), MinorDefaultMemFU(), MinorDefaultMiscFU(),
         ] + units)
-Simulator(board=board).run()
+MMIO_PA, MMIO_VA, MMIO_SIZE = 0x40000000, 0x200000000, 0x4000
+if args.mmio:
+    from m5.objects import AddrRange, PqcMmio
+
+    def unit(core):
+        return hw["units"][core][args.ise + "_clock"]
+
+    board.pqc_mmio = PqcMmio(
+        pio_addr=MMIO_PA, pio_latency=args.mmio_latency,
+        keccak_latency=unit(args.ise_keccak)["latency"], np_latency=unit(poly)["latency"],
+        pw_latency=unit("pwm_" + args.ise_set)["latency"], pw_issue=unit("pwm_" + args.ise_set)["issue"],
+        aes_latency=unit(args.ise_aes)["latency"])
+    board.pqc_mmio.pio = board.get_cache_hierarchy().membus.mem_side_ports
+    for core in board.get_processor().get_cores():
+        core.core.mmu.pma_checker.uncacheable = [AddrRange(MMIO_PA, size=MMIO_SIZE)]
+    print(f"MMIO device at {MMIO_PA:#x} (process {MMIO_VA:#x}), {args.mmio_latency} per access")
+simulator = Simulator(board=board)
+if args.mmio:
+    simulator._instantiate()
+    for core in board.get_processor().get_cores():
+        for process in core.core.workload:
+            process.map(MMIO_VA, MMIO_PA, MMIO_SIZE, False)
+simulator.run()

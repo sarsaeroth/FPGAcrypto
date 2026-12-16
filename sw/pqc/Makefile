@@ -128,8 +128,16 @@ $(eval $(call kem_ise_prof,mlkem1024,4,_bf,-DISE_NTT_BUTTERFLY))
 $(eval $(call dsa_ise_prof,mldsa44,2,_bf,-DISE_NTT_BUTTERFLY))
 $(eval $(call dsa_ise_prof,mldsa65,3,_bf,-DISE_NTT_BUTTERFLY))
 $(eval $(call dsa_ise_prof,mldsa87,5,_bf,-DISE_NTT_BUTTERFLY))
+# The same units behind a memory-mapped register file (beads fpga-3qk.8, gem5 --mmio)
+$(eval $(call kem_ise,mlkem512,2,_mmio,-DPQC_ISE_MMIO))
+$(eval $(call kem_ise,mlkem768,3,_mmio,-DPQC_ISE_MMIO))
+$(eval $(call kem_ise,mlkem1024,4,_mmio,-DPQC_ISE_MMIO))
+$(eval $(call dsa_ise,mldsa44,2,_mmio,-DPQC_ISE_MMIO))
+$(eval $(call dsa_ise,mldsa65,3,_mmio,-DPQC_ISE_MMIO))
+$(eval $(call dsa_ise,mldsa87,5,_mmio,-DPQC_ISE_MMIO))
 
 ise: $(addprefix $(OUT)/,$(foreach v,_ise _ise_prof _ise_bf _ise_bf_prof,$(addsuffix $(v),$(SETS))))
+mmio: $(addprefix $(OUT)/,$(addsuffix _ise_mmio,$(SETS)))
 ise_emu: $(addprefix $(OUT)/,$(addsuffix _ise_emu,$(SETS)) $(addsuffix _ise_bf_emu,$(SETS)))
 
 $(OUT) $(GEN):

@@ -265,6 +265,34 @@ To check the method on a case with a published answer, `make aes_ise_gem5` times
 
 Each implementation is timed as one function call, which loads its round keys per block. The abstract of Marshall et al. (["The design of scalar AES Instruction Set Extensions for RISC-V"](https://tches.iacr.org/index.php/TCHES/article/view/8729), TCHES 2021) reports about 10x for the 64-bit ISE over T-table software. gem5 gives 8.0x in cycles and 12.7x in instructions, the same order. The paper's own tables were not checked (its PDF was not reachable from here). The masked unit's cost is its 256-cycle table recomputation on every block: at the FPGA clock that makes it slower than software.
 
+### Custom instructions vs a memory-mapped accelerator
+The units above are tightly coupled: operands go through the register file, one unit cycle per transfer. The usual FPGA accelerator is loosely coupled instead: a device on the system bus with its own registers. `make mmio_gem5` puts the same units, with the same RTL latencies, behind one memory-mapped device:
+- gem5 `PqcMmio`, `configs/riscv_se.py --mmio`, with its register map in `src/dev/riscv/pqc_mmio.hh` in the patch;
+- the same software built with `-DPQC_ISE_MMIO` (`sw/pqc/ise.h`);
+- software stores operands into device registers, writes a command register, polls a status register and loads the result. Each access is uncached and travels through L1, L2 and the memory bus, plus 10 ns at the device.
+
+Every MMIO build passes the NIST ACVP check through the device (`results/mmio_gem5.md`).
+
+Per operation (`sw/pqc/unit_bench.c`, operands in and result out, ML-KEM units, CPU cycles):
+
+| operation | custom instruction, CPU clock | MMIO, CPU clock | custom instruction, ECP5 clock | MMIO, ECP5 clock |
+|---|---|---|---|---|
+| Keccak-f[1600] | 329 | 2,108 (6.4x) | 748 | 2,307 (3.1x) |
+| forward NTT | 2,494 | 11,301 (4.5x) | 17,569 | 23,664 (1.3x) |
+| pointwise product, one polynomial | 388 | 7,811 (20x) | 2,308 | 8,559 (3.7x) |
+| the same, masked (two shares) | 1,219 | 16,003 (13x) | 5,058 | 17,498 (3.5x) |
+| AES-128 block, `aes_basic` | 44 | 334 (7.6x) | 177 | 413 (2.3x) |
+| AES-128 block, `aes_mask` | 309 | 608 (2.0x) | 3,420 | 3,658 (1.1x) |
+
+End to end, at the CPU clock, the custom instructions give 3.3-4.3x over software. The device gives 1.8-2.0x for ML-KEM and 1.2-1.6x for ML-DSA, whose pointwise products move twice the words per polynomial (two 32-bit coefficients per word instead of four 16-bit ones). At the ECP5 clock the device's ML-DSA signing is no faster than software (0.9-1.0x), against 1.5x with custom instructions.
+
+- **The interface, not the unit, sets the cost.** One register access costs about 40 CPU cycles, against one unit cycle for an instruction. A Keccak permutation moves 50 words for 24 cycles of work, and a pointwise polynomial 192 words for about 70, so both are dominated by the bus. The polynomial NTT, about 1,000 cycles of work for 256 words, suffers least.
+- **A slower unit hides the bus.** At the ECP5 clock the units themselves take longer, so the device's penalty shrinks to 1.1-3.7x. The masked AES core, slow either way, costs about the same behind the bus.
+- **The response time adds directly.** From 2 ns to 50 ns per access, a Keccak permutation goes from 1,692 to 4,188 cycles.
+- **Not modelled:** DMA, which would replace per-word transfers with a setup cost plus cache maintenance. Interrupts instead of polling. Clock-domain crossing.
+
+Countermeasures live in the unit, so the bus hides part of their cost. At the CPU clock `keccak_dup` adds one cycle per permutation, invisible behind the bus. At the ECP5 clock its lower f_max (an estimate, see above) doubles the custom instruction's cost (748 to 1,496 cycles) but adds only 10% through the device (2,307 to 2,546).
+
 ## Timing method
 Hardware timing and system timing are measured separately and never mixed:
 
@@ -294,6 +322,7 @@ make cpa_pwm_traces / make cpa_pwm # ML-KEM: CPA on the pointwise multiplication
 make sca_kem_gem5 # ML-KEM: the same attack on reference and pw.mul software on gem5
 make kyberslash_gem5 # ML-KEM: KyberSlash timing attack (pre-fix vs fixed reference, early-out divider)
 make mldsa_fault_gem5 # ML-DSA: fault on the challenge hash (Keccak unit vs keccak_dup)
+make mmio_gem5   # the same units as a memory-mapped device vs custom instructions on gem5
 make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts

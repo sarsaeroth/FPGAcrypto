@@ -646,6 +646,24 @@ index 0000000..cc1da1e
 +} // namespace gem5
 +
 +#endif // __ARCH_RISCV_PQC_ISE_HH__
+diff --git a/src/arch/riscv/tlb.cc b/src/arch/riscv/tlb.cc
+index 5f88d5f..ed7b6bf 100644
+--- a/src/arch/riscv/tlb.cc
++++ b/src/arch/riscv/tlb.cc
+@@ -647,7 +647,12 @@ TLB::translate(const RequestPtr &req, ThreadContext *tc,
+             return std::make_shared<GenericPageTableFault>(req->getVaddr());
+ 
+         req->setPaddr(paddr);
+-        return finalizePhysical(req, tc, mode);
++        Fault fault = finalizePhysical(req, tc, mode);
++        // FPGAcrypto: apply the PMA's uncacheable ranges in SE mode too, so a device
++        // mapped into the process (Process::map) is accessed uncached, as in FS mode
++        if (fault == NoFault)
++            fault = pma->check(req, mode);
++        return fault;
+     }
+ }
+ 
 diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
 index 704b3b3..9570858 100644
 --- a/src/cpu/FuncUnit.py
@@ -736,3 +754,205 @@ index 0613e55..73993e0 100644
  static const OpClass SimdPredAluOp = enums::SimdPredAlu;
  static const OpClass MatrixOp = enums::Matrix;
  static const OpClass MatrixMovOp = enums::MatrixMov;
+diff --git a/src/dev/riscv/PqcMmio.py b/src/dev/riscv/PqcMmio.py
+new file mode 100644
+index 0000000..2ba0aed
+--- /dev/null
++++ b/src/dev/riscv/PqcMmio.py
+@@ -0,0 +1,16 @@
++# FPGAcrypto memory-mapped PQC/AES accelerator (beads fpga-3qk.8). See pqc_mmio.hh.
++
++from m5.objects.Device import BasicPioDevice
++from m5.params import *
++
++
++class PqcMmio(BasicPioDevice):
++    type = "PqcMmio"
++    cxx_header = "dev/riscv/pqc_mmio.hh"
++    cxx_class = "gem5::PqcMmio"
++
++    keccak_latency = Param.Cycles(24, "Keccak-f[1600], unit latency")
++    np_latency = Param.Cycles(939, "whole NTT, polynomial unit latency")
++    pw_latency = Param.Cycles(9, "pointwise unit pipeline latency")
++    pw_issue = Param.Cycles(1, "pointwise unit issue interval")
++    aes_latency = Param.Cycles(11, "AES-128 block, unit latency")
+diff --git a/src/dev/riscv/SConscript b/src/dev/riscv/SConscript
+index eeba29d..2c26289 100755
+--- a/src/dev/riscv/SConscript
++++ b/src/dev/riscv/SConscript
+@@ -48,6 +48,9 @@ SimObject(
+     tags=['riscv isa']
+ )
+ SimObject('RTC.py', sim_objects=['RiscvRTC'], tags=['riscv isa'])
++# FPGAcrypto memory-mapped PQC/AES accelerator (beads fpga-3qk.8)
++SimObject('PqcMmio.py', sim_objects=['PqcMmio'], tags=['riscv isa'])
++Source('pqc_mmio.cc', tags=['riscv isa'])
+ SimObject('RiscvVirtIOMMIO.py', sim_objects=['RiscvMmioVirtIO'],
+     tags=['riscv isa'])
+ 
+diff --git a/src/dev/riscv/pqc_mmio.cc b/src/dev/riscv/pqc_mmio.cc
+new file mode 100644
+index 0000000..e4f7211
+--- /dev/null
++++ b/src/dev/riscv/pqc_mmio.cc
+@@ -0,0 +1,103 @@
++/*
++ * FPGAcrypto memory-mapped PQC/AES accelerator (beads fpga-3qk.8). See pqc_mmio.hh.
++ */
++
++#include "dev/riscv/pqc_mmio.hh"
++
++#include "arch/riscv/pqc_ise.hh"
++#include "base/logging.hh"
++#include "mem/packet_access.hh"
++
++namespace gem5
++{
++
++namespace pqc = RiscvISA::pqc_ise;
++
++PqcMmio::PqcMmio(const Params &p) : BasicPioDevice(p, 0x4000) {}
++
++void
++PqcMmio::command(uint64_t cmd)
++{
++    Cycles lat(0);
++    if (cmd == 0x01) {
++        pqc::keccakPerm();
++        lat = params().keccak_latency;
++    } else if ((cmd & ~3ULL) == 0x10) {
++        pqc::nttPolyTransform(cmd & 2, cmd & 1);
++        lat = params().np_latency;
++    } else if ((cmd & ~1ULL) == 0x20) {
++        const bool dsa = cmd & 1;
++        const unsigned n = dsa ? 128 : 64;
++        for (unsigned k = 0; k < n; k++)
++            if (!pqc::pwMul(pwA[k], pwB[k], dsa ? 64 : k, pwR[k]))
++                pwError = 1;
++        lat = Cycles((n - 1) * params().pw_issue + params().pw_latency);
++    } else if (cmd == 0x30) {
++        pqc::aesEncrypt();
++        lat = params().aes_latency;
++    } else {
++        panic("PqcMmio: unknown command %#x", cmd);
++    }
++    busyUntil = curTick() + cyclesToTicks(lat);
++}
++
++Tick
++PqcMmio::read(PacketPtr pkt)
++{
++    const Addr off = pkt->getAddr() - pioAddr;
++    panic_if(pkt->getSize() != 8 || (off & 7), "PqcMmio: %u-byte access at %#x",
++             pkt->getSize(), off);
++    uint64_t v = 0;
++    if (off < 25 * 8)
++        v = pqc::keccakLanes[off / 8];
++    else if (off == 25 * 8)
++        v = pqc::keccakReadError();
++    else if (off == 0x108)
++        v = curTick() < busyUntil;
++    else if (off == 0x110) {
++        v = pwError;
++        pwError = 0;
++    } else if (off >= 0x1000 && off < 0x1400) {
++        const unsigned p = (off - 0x1000) / 8;
++        v = pqc::nttPolyCoef[2 * p] | pqc::nttPolyCoef[2 * p + 1] << 32;
++    } else if (off >= 0x2800 && off < 0x2c00)
++        v = pwR[(off - 0x2800) / 8];
++    else if (off >= 0x3020 && off < 0x3030)
++        v = pqc::aesOut[(off - 0x3020) / 8];
++    else if (off == 0x3030)
++        v = pqc::aesError;
++    else
++        panic("PqcMmio: read of %#x", off);
++    pkt->setLE(v);
++    pkt->makeAtomicResponse();
++    return pioDelay;
++}
++
++Tick
++PqcMmio::write(PacketPtr pkt)
++{
++    const Addr off = pkt->getAddr() - pioAddr;
++    panic_if(pkt->getSize() != 8 || (off & 7), "PqcMmio: %u-byte access at %#x",
++             pkt->getSize(), off);
++    const uint64_t v = pkt->getLE<uint64_t>();
++    if (off < 25 * 8)
++        pqc::keccakLanes[off / 8] = v;
++    else if (off == 0x100)
++        command(v);
++    else if (off >= 0x1000 && off < 0x1400) {
++        const unsigned p = (off - 0x1000) / 8;
++        pqc::nttPolyCoef[2 * p] = v & 0xffffffffULL;
++        pqc::nttPolyCoef[2 * p + 1] = v >> 32;
++    } else if (off >= 0x2000 && off < 0x2400)
++        pwA[(off - 0x2000) / 8] = v;
++    else if (off >= 0x2400 && off < 0x2800)
++        pwB[(off - 0x2400) / 8] = v;
++    else if (off >= 0x3000 && off < 0x3020)
++        pqc::aesIn[(off - 0x3000) / 8] = v;
++    else
++        panic("PqcMmio: write of %#x", off);
++    pkt->makeAtomicResponse();
++    return pioDelay;
++}
++
++} // namespace gem5
+diff --git a/src/dev/riscv/pqc_mmio.hh b/src/dev/riscv/pqc_mmio.hh
+new file mode 100644
+index 0000000..8862ad0
+--- /dev/null
++++ b/src/dev/riscv/pqc_mmio.hh
+@@ -0,0 +1,51 @@
++/*
++ * FPGAcrypto (beads fpga-3qk.8): the PQC and AES units as one memory-mapped accelerator,
++ * the loosely coupled alternative to the custom instructions. Same functional models as the
++ * instructions (arch/riscv/pqc_ise.hh) and the same RTL-derived unit latencies; the
++ * difference is the interface: operands move by uncached loads and stores through the cache
++ * hierarchy and system bus (each access costs the bus path plus pio_latency), a command
++ * register starts an operation, and software polls a status register until it is done.
++ *
++ * Register map (64-bit registers, 8-byte aligned accesses only):
++ *   0x0000 + 8 i  Keccak lane i (i < 25); lane 25 (0x00c8): keccak_dup error, read clears
++ *   0x0100        command (write): 0x01 Keccak-f[1600]; 0x10 | dsa << 1 | inverse: NTT of
++ *                 the polynomial buffer; 0x20 | dsa: pointwise products of A and B into R
++ *                 (64 ML-KEM words, root index = word index, or 128 ML-DSA words, as pw.mul);
++ *                 0x30: AES-128 encryption
++ *   0x0108        status (read): 1 while the command runs
++ *   0x0110        error (read clears): a pointwise operand was out of range
++ *   0x1000 + 8 p  NTT polynomial, coefficients 2p | 2p + 1 << 32 (p < 128)
++ *   0x2000 + 8 k  pointwise A; 0x2400 + 8 k: B; 0x2800 + 8 k: R (k < 128)
++ *   0x3000 + 8 i  AES input halves (key lo, key hi, plaintext lo, hi); 0x3020 + 8 i: output
++ *                 halves; 0x3030: aes_fault error
++ */
++
++#ifndef __DEV_RISCV_PQC_MMIO_HH__
++#define __DEV_RISCV_PQC_MMIO_HH__
++
++#include "dev/io_device.hh"
++#include "params/PqcMmio.hh"
++
++namespace gem5
++{
++
++class PqcMmio : public BasicPioDevice
++{
++  public:
++    PARAMS(PqcMmio);
++    PqcMmio(const Params &p);
++
++    Tick read(PacketPtr pkt) override;
++    Tick write(PacketPtr pkt) override;
++
++  private:
++    Tick busyUntil = 0;
++    uint64_t pwA[128] = {}, pwB[128] = {}, pwR[128] = {};
++    uint64_t pwError = 0;
++
++    void command(uint64_t cmd);
++};
++
++} // namespace gem5
++
++#endif // __DEV_RISCV_PQC_MMIO_HH__

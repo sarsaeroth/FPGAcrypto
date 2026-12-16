@@ -15,8 +15,10 @@ Device LFE5U-85F (83,640 LUT4), speed grade 6 (slowest), out of context, nextpnr
 | ntt_poly2_mlkem | 70.8 | 1950 | 709 | 8 | 2 | 491 | 6936.4 |
 | ntt_poly4_mldsa | 44.8 | 8481 | 2009 | 52 | 4 | 305 | 6802.4 |
 | ntt_poly4_mlkem | 66.0 | 4104 | 1195 | 16 | 4 | 267 | 4047.7 |
-| ntt_poly_mldsa | 52.6 | 1511 | 668 | 13 | 3 | 1073 | 20394.5 |
-| ntt_poly_mlkem | 70.5 | 821 | 426 | 4 | 3 | 939 | 13318.8 |
+| ntt_poly_mldsa | 55.2 | 1550 | 676 | 13 | 3 | 1073 | 19426.7 |
+| ntt_poly_mlkem | 70.5 | 833 | 434 | 4 | 3 | 939 | 13314.1 |
+| pwm_mldsa | 66.2 | 837 | 536 | 22 | 0 | 5 | 75.5 |
+| pwm_mlkem | 91.2 | 790 | 1200 | 22 | 0 | 9 | 98.7 |
 
 The LFE5U-85F has 83,640 LUT4s. Latency is in cycles from `start` to `ready`/`done`, taken from the `CYCLES` lines in `make test` output. "see note" means no `CYCLES` line was found for that design. For rsa_basic and rsa_blind the latency depends on the data by design.
 
@@ -44,8 +46,10 @@ Issue interval is the number of cycles before the unit accepts its next input: 1
 | ntt_poly2_mlkem | 491 | 491 | 491 / 491 | 6937 / 6937 |
 | ntt_poly4_mldsa | 305 | 305 | 305 / 305 | 6803 / 6803 |
 | ntt_poly4_mlkem | 267 | 267 | 267 / 267 | 4048 / 4048 |
-| ntt_poly_mldsa | 1073 | 1073 | 1073 / 1073 | 20395 / 20395 |
-| ntt_poly_mlkem | 939 | 939 | 939 / 939 | 13319 / 13319 |
+| ntt_poly_mldsa | 1073 | 1073 | 1073 / 1073 | 19427 / 19427 |
+| ntt_poly_mlkem | 939 | 939 | 939 / 939 | 13315 / 13315 |
+| pwm_mldsa | 5 | 1 | 5 / 1 | 76 / 16 |
+| pwm_mlkem | 9 | 1 | 9 / 1 | 99 / 11 |
 
 ## Countermeasure survival checks
 

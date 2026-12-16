@@ -13,6 +13,7 @@ This subdirectory features a collection of Verilog scripts corresponding to vari
 - `rsa_blind.v` - RSA decryption with base blinding (c * r^e, then ^d by Montgomery ladder, then * r^-1) for DPA resistance; raises `error` if gcd(r, n) != 1 or n = 0 (`rsa_basic` and `rsa_ladder` also raise `error` for n = 0)
 - `keccak.v` - Keccak-f[1600] permutation (FIPS 202), one round per cycle, constant 24-cycle latency; the hash core shared by ML-KEM, ML-DSA and SLH-DSA
 - `ntt_bf.v` - NTT butterfly (forward and inverse modes) with Barrett modular multiply, parameterized for ML-KEM (q=3329) and ML-DSA (q=8380417); 4-stage pipeline (4-cycle latency, one butterfly per cycle)
+- `pwm.v` - pointwise multiplication unit for the NTT domain: two ML-KEM base multiplications (root from a ROM) or two ML-DSA coefficient products per operation, with the reference code's Montgomery factor; pipelined, 9 / 5 cycles latency, one operation per cycle; checked against the pq-crystals reference `basemul()` / `montgomery_reduce()`
 - `ntt_poly.v` - polynomial-level NTT unit: holds a whole 256-coefficient polynomial in RAM banks and runs a complete forward or inverse NTT with 1, 2 or 4 copies of `ntt_bf` (`LANES`; ML-KEM 939 / 491 / 267 cycles, ML-DSA 1,073 / 561 / 305); checked against the pq-crystals reference code. `scripts/check_ntt_banks.py` proves the bank layout conflict-free
 
 ## Testbenches
@@ -141,13 +142,14 @@ make pqc_gem5    # cycles and per-function profile on gem5 RISC-V -> results/pqc
 On gem5's in-order MinorCPU at 1 GHz (`results/pqc_baseline_gem5.md`), ML-KEM-768 takes about 0.80 / 0.95 / 1.17 million cycles for key generation / encapsulation / decapsulation, and ML-DSA-65 about 2.4 / 7.0 / 2.5 million for key generation / signing / verification. Keccak-f[1600] and the NTT with its pointwise multiplication account for 84-88% of the cycles in every operation. Keccak alone is 29-46% of ML-KEM and 54-67% of ML-DSA key generation and verification. One Keccak-f[1600] permutation costs about 7,700 cycles in software, against 24 cycles for `designs/keccak.v`. One ML-KEM NTT costs about 25,600 cycles, against 896 butterflies at one per cycle for `designs/ntt_bf.v` (939 cycles for the whole transform in `designs/ntt_poly.v`). Those comparisons leave out moving data between the CPU and an accelerator, which the custom-instruction model below adds.
 
 ### Custom instructions
-`sw/pqc/ise.h` defines a small RISC-V instruction-set extension (custom-0 opcode) for the two hot kernels, modelled on the RTL cores:
+`sw/pqc/ise.h` defines a small RISC-V instruction-set extension (custom-0 opcode) for the hot kernels, modelled on the RTL cores:
 
 - `kc.wr` / `kc.perm` / `kc.rd`: a Keccak-f[1600] unit holding its own 25-lane state (`designs/keccak.v`). Software writes the lanes, permutes, and reads them back.
 - `ntt.bf`: one NTT butterfly on two packed coefficients (`designs/ntt_bf.v`), forward or inverse, for either modulus.
 - `np.wr` / `np.ntt` / `np.rd`: a polynomial-level NTT unit (`designs/ntt_poly.v`) holding a whole 256-coefficient polynomial. Software loads it one coefficient pair per instruction, transforms it with one instruction, and reads it back.
+- `pw.mul`: the pointwise multiplication unit (`designs/pwm.v`). One instruction takes four ML-KEM coefficients of each operand (two base multiplications; the root index is the instruction's funct7 field) or two ML-DSA coefficients, fed by one 64-bit load per operand and followed by one 64-bit store. Every ISE build uses it in place of `poly_basemul_montgomery` / `poly_pointwise_montgomery`.
 
-Like the RTL, the NTT instructions take only canonical inputs in [0, q), and gem5 raises an illegal-instruction fault for anything else. The reference code is not edited. The build makes copies of `fips202.c` and `ntt.c` with the permutation and the NTTs renamed out of the way, and `sw/pqc/ise_ntt_*.c` supplies NTTs on either unit (`<set>_ise` uses the polynomial unit, `<set>_ise_bf` the butterfly). gem5 gets the instructions from `patches/gem5-pqc-ise.patch`. Their latency, issue interval and host-port cost come from `results/hw_latency.json` (see Timing method), so gem5 never times RTL. Every build passes the NIST ACVP vectors on gem5. A C emulation of the instructions also passes them natively, and breaking a root of unity, a Keccak lane, the input reduction or the inverse scaling makes those checks fail.
+Like the RTL, the NTT instructions take only canonical inputs in [0, q), and gem5 raises an illegal-instruction fault for anything else. The reference code is not edited. The build makes copies of `fips202.c`, `ntt.c` and `poly.c` with the permutation, the NTTs and the pointwise multiplication renamed out of the way, `sw/pqc/ise_pwm_*.c` supplies the pointwise multiplication, and `sw/pqc/ise_ntt_*.c` supplies NTTs on either unit (`<set>_ise` uses the polynomial unit, `<set>_ise_bf` the butterfly). gem5 gets the instructions from `patches/gem5-pqc-ise.patch`. Their latency, issue interval and host-port cost come from `results/hw_latency.json` (see Timing method), so gem5 never times RTL. Every build passes the NIST ACVP vectors on gem5. A C emulation of the instructions also passes them natively, and breaking a root of unity (also the base multiplication's), a Keccak lane, the input reduction or the inverse scaling makes those checks fail.
 
 ```bash
 make gem5_patch      # then rebuild gem5 (see Running)
@@ -156,21 +158,23 @@ make pqc_ise_gem5    # -> results/pqc_ise_gem5.md
 
 Results on the same MinorCPU (`results/pqc_ise_gem5.md`), with the units either at the CPU clock or at their ECP5 f_max:
 
-| speedup over the baseline | ML-KEM | ML-DSA |
+| speedup over the baseline (all with Keccak and `pw.mul`) | ML-KEM | ML-DSA |
 |---|---|---|
-| butterfly NTT, CPU clock | 1.9-2.2x | 2.1-3.1x |
-| polynomial NTT, 1 lane, CPU clock | 2.1-2.4x | 2.5-3.3x |
-| polynomial NTT, 4 lanes, CPU clock | 2.2-2.5x | 2.6-3.3x |
-| butterfly NTT, ECP5 clock | 1.4-1.6x | 1.2-2.2x |
-| polynomial NTT, 1 lane, ECP5 clock | 1.6-1.7x | 1.4-2.3x |
-| polynomial NTT, 2 lanes, ECP5 clock | 1.8-1.9x | 1.7-2.5x |
-| polynomial NTT, 4 lanes, ECP5 clock | 1.8-2.0x | 1.8-2.6x |
+| butterfly NTT, CPU clock | 2.8-3.5x | 2.6-3.8x |
+| polynomial NTT, 1 lane, CPU clock | 3.3-4.2x | 3.4-4.3x |
+| polynomial NTT, 4 lanes, CPU clock | 3.4-4.2x | 3.5-4.4x |
+| butterfly NTT, ECP5 clock | 1.7-2.3x | 1.2-2.3x |
+| polynomial NTT, 1 lane, ECP5 clock | 2.0-2.5x | 1.5-2.4x |
+| polynomial NTT, 2 lanes, ECP5 clock | 2.3-2.9x | 1.7-2.6x |
+| polynomial NTT, 4 lanes, ECP5 clock | 2.5-3.0x | 1.9-2.7x |
+
+Before `pw.mul` (beads `fpga-6n1.4`) the same configurations reached 1.9-2.5x (ML-KEM) and 2.1-3.3x (ML-DSA) at the CPU clock.
 
 The polynomial unit's lanes cost area and some clock speed (ECP5, from `results/synth_ecp5.md`):
 
 | polynomial NTT unit | ML-KEM cycles / f_max / LUTs / DSPs | ML-DSA cycles / f_max / LUTs / DSPs |
 |---|---|---|
-| 1 lane | 939 / 70.5 MHz / 821 / 4 | 1,073 / 52.6 MHz / 1,511 / 13 |
+| 1 lane | 939 / 70.5 MHz / 833 / 4 | 1,073 / 55.2 MHz / 1,550 / 13 |
 | 2 lanes | 491 / 70.8 MHz / 1,950 / 8 | 561 / 50.3 MHz / 3,852 / 26 |
 | 4 lanes | 267 / 66.0 MHz / 4,104 / 16 | 305 / 44.8 MHz / 8,481 / 52 |
 
@@ -180,9 +184,10 @@ What the per-call costs show:
 - **Butterfly NTT.** An ML-KEM NTT drops from 25,600 cycles to 10,900 at the CPU clock. At the ECP5 clock it is slower than software (28,000; ML-DSA 35,900 against 27,600). Moving operands costs about 10 cycles per butterfly against the unit's 1.
 - **Polynomial NTT.** It removes the per-butterfly traffic: an ML-KEM NTT costs 6,200 cycles at the CPU clock (inverse 8,400-8,500, against 44,800 in software), ML-DSA 5,300-5,500.
   - Of those 6,200 cycles, the transform is 939. The rest is software loading and reading 256 coefficients, with the reduction to [0, q) and the inverse's scaling.
-  - At the ECP5 clock (70 MHz ML-KEM, 53 MHz ML-DSA), the transform alone takes 13,300 / 20,400 CPU cycles. An NTT then costs 21,400 (ML-KEM) and 29,000-34,000 (ML-DSA) against 25,600 and 27,600 in software. One butterfly per FPGA cycle is barely faster than a 1 GHz core running the reference loop.
-  - With 4 lanes the transform takes 4,000 / 6,800 CPU cycles at the ECP5 clock, and an NTT costs 12,400-13,400 (ML-KEM) and 16,100-17,700 (ML-DSA), about 2x faster than software. Loading and reading the polynomial (128 pairs each way, one 66 / 45 MHz unit cycle per pair) is now most of that. At the CPU clock, where the transform was already a small part, lanes save only 700-1,500 cycles per NTT (ML-KEM 5,400-5,500 with 4 lanes).
-- **End to end the gains stay near 2-3x** because the rest of the code is not accelerated. ML-KEM's `basemul` and ML-DSA's pointwise multiplication are now the largest kernels (beads `fpga-6n1.4`).
+  - At the ECP5 clock (70 MHz ML-KEM, 55 MHz ML-DSA), the transform alone takes 13,300 / 19,400 CPU cycles. An NTT then costs 21,400 (ML-KEM) and 27,700-33,200 (ML-DSA) against 25,600 and 27,600 in software. One butterfly per FPGA cycle is barely faster than a 1 GHz core running the reference loop.
+  - With 4 lanes the transform takes 4,000 / 6,800 CPU cycles at the ECP5 clock, and an NTT costs 12,400-13,400 (ML-KEM) and 16,100-18,000 (ML-DSA), about 2x faster than software. Loading and reading the polynomial (128 pairs each way, one 66 / 45 MHz unit cycle per pair) is now most of that. At the CPU clock, where the transform was already a small part, lanes save only 700-1,500 cycles per NTT (ML-KEM 5,400-5,500 with 4 lanes).
+- **Pointwise multiplication.** An ML-KEM `poly_basemul_montgomery` costs about 21,000 cycles in the instrumented baseline (that figure carries the overhead of its 128 instrumented `basemul()` calls) and about 400-440 on `pw.mul` at the CPU clock, of which 64 instructions are the unit's. ML-DSA's `poly_pointwise_montgomery` drops from 5,700 to 700-900. At the ECP5 clock each operation occupies the unit for one 91 / 66 MHz cycle (11 / 16 CPU cycles), so a polynomial costs 2,300-2,400 (ML-KEM) and 4,400-4,600 (ML-DSA): still 9x faster than the software for ML-KEM, but only 1.2x for ML-DSA, whose software loop is already short.
+- **End to end the gains reach 3.3-4.4x at the CPU clock and 1.5-3.0x at the ECP5 clock.** What remains is mostly sampling, packing and the reductions and additions between kernels.
 
 The model has limits. The units' state lives outside the register file, which is correct only on a CPU that executes in order at commit, so `configs/riscv_se.py` allows the extension only with MinorCPU. Clock-domain crossing for the ECP5-clock model is not charged.
 

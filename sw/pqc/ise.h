@@ -2,7 +2,7 @@
  *
  * custom-0 opcode, R-type. The semantics, and the gem5 model of them, are in
  * gem5/src/arch/riscv/pqc_ise.hh (patches/gem5-pqc-ise.patch); the hardware is
- * designs/keccak.v and designs/ntt_bf.v.
+ * designs/keccak.v, designs/ntt_bf.v, designs/ntt_poly.v and designs/pwm.v.
  *
  *   kc.wr  rs1, rs2    funct3 0, funct7 0   Keccak unit lane[rs1] = rs2
  *   kc.perm            funct3 0, funct7 1   Keccak-f[1600] on the unit's 25 lanes
@@ -18,6 +18,14 @@
  *   np.rd  rd, rs1     funct3 2, funct7 4   rd = coefficient 2 rs1 | coefficient 2 rs1 + 1 << 32
  *   np.ntt             funct3 2, funct7 8|d<<1|inv  whole forward (inv 0) or unscaled inverse
  *                                           (inv 1) NTT of the unit's 256 coefficients
+ *   pw.mul rd, rs1, rs2 funct3 4, funct7 f  pointwise multiplication unit (designs/pwm.v, beads
+ *                                           fpga-6n1.4). Signed coefficients in (-q, q) in,
+ *                                           canonical out, Montgomery factor as the reference:
+ *                                           f < 64, ML-KEM: four 16-bit fields (rd likewise),
+ *                                           two base multiplications, root index f (pair 0
+ *                                           with zeta = 17^brv7(64 + f), pair 1 with -zeta),
+ *                                           each product times 2^-16;
+ *                                           f = 64, ML-DSA: two 32-bit fields, a_i b_i 2^-32
  *
  * With -DPQC_ISE_EMU the same operations are plain C, so the conversion code around them
  * can be checked natively against ACVP before running on gem5.
@@ -26,6 +34,26 @@
 #define PQC_ISE_H
 
 #include <stdint.h>
+
+/* Root-of-unity tables for the butterfly: canonical zeta^brv(k) mod q, without the
+ * reference code's Montgomery factor. Computed here from the primitive root rather
+ * than converted from the reference tables. */
+static inline uint32_t ise_powmod(uint64_t b, unsigned e, uint64_t q) {
+    uint64_t r = 1;
+    b %= q;
+    while (e) {
+        if (e & 1) r = r * b % q;
+        b = b * b % q;
+        e >>= 1;
+    }
+    return (uint32_t)r;
+}
+static inline unsigned ise_brv(unsigned k, unsigned bits) {
+    unsigned r = 0;
+    for (unsigned i = 0; i < bits; i++) r |= ((k >> i) & 1) << (bits - 1 - i);
+    return r;
+}
+
 
 #ifdef PQC_ISE_EMU
 #include <stdio.h>
@@ -78,6 +106,41 @@ static inline uint64_t ise_np_rd(uint64_t p) { return ise_emu_poly[2 * p] | ise_
 #define ISE_NP_WR(dsa, p, v) ise_np_wr((dsa), (p), (v))
 #define ISE_NP_NTT(dsa, inv) ise_emu_poly_ntt((dsa), (inv))
 
+/* Pointwise multiplication unit, as pqc_ise.hh pwMul. */
+static inline uint64_t ise_pw_mul(unsigned f, uint64_t x, uint64_t y) {
+    const int dsa = f == 64;
+    const int64_t q = dsa ? 8380417 : 3329;
+    const unsigned fields = dsa ? 2 : 4, width = dsa ? 32 : 16;
+    int64_t a[4], b[4];
+    uint64_t c[4], r = 0;
+    for (unsigned i = 0; i < fields; i++) {
+        a[i] = dsa ? (int32_t)(uint32_t)(x >> (32 * i)) : (int16_t)(uint16_t)(x >> (16 * i));
+        b[i] = dsa ? (int32_t)(uint32_t)(y >> (32 * i)) : (int16_t)(uint16_t)(y >> (16 * i));
+        if (f > 64 || a[i] <= -q || a[i] >= q || b[i] <= -q || b[i] >= q) {
+            fprintf(stderr, "pw.mul: root index or coefficient out of range: f=%u a=%lld b=%lld\n", f,
+                    (long long)a[i], (long long)b[i]);
+            abort();
+        }
+        a[i] = (a[i] + q) % q;
+        b[i] = (b[i] + q) % q;
+    }
+    const uint64_t rinv = ise_powmod(dsa ? (1ull << 32) % q : (1ull << 16) % q, (unsigned)q - 2, q);
+    if (dsa) {
+        for (unsigned i = 0; i < 2; i++) c[i] = (uint64_t)(a[i] * b[i] % q) * rinv % q;
+    } else {
+        const uint64_t z = ise_powmod(17, ise_brv(64 + f, 7), q);
+        for (unsigned p = 0; p < 2; p++) {
+            const uint64_t zp = p ? (q - z) % q : z;
+            const uint64_t a0 = a[2 * p], a1 = a[2 * p + 1], b0 = b[2 * p], b1 = b[2 * p + 1];
+            c[2 * p] = (a0 * b0 + (a1 * b1 % q) * zp) % q * rinv % q;
+            c[2 * p + 1] = (a0 * b1 + a1 * b0) % q * rinv % q;
+        }
+    }
+    for (unsigned i = 0; i < fields; i++) r |= c[i] << (width * i);
+    return r;
+}
+#define ISE_PW_MUL(f, x, y) ise_pw_mul((f), (x), (y))
+
 #else /* real instructions */
 
 /* volatile + "memory": the Keccak unit's state is invisible to the compiler, so these
@@ -128,6 +191,46 @@ static inline uint64_t ise_np_rd(uint64_t p) {
 #define ISE_NP_NTT(dsa, inv) \
     __asm__ volatile(".insn r CUSTOM_0, 2, %0, x0, x0, x0" : : "i"(8 | (dsa) << 1 | (inv)) : "memory")
 
+/* pw.mul is a pure function of its registers. */
+#define ISE_PW_MUL(f, x, y) ({                                                    \
+    uint64_t ise_r_;                                                              \
+    __asm__(".insn r CUSTOM_0, 4, %3, %0, %1, %2" : "=r"(ise_r_) : "r"(x), "r"(y), "i"(f)); \
+    ise_r_; })
+
+/* A whole polynomial through pw.mul: 4 * groups instructions on 64-bit words a[], b[] -> r[]
+ * (8-byte aligned; r may alias a or b). The assembler unrolls it (.rept), because the root
+ * index is an immediate: F0..F3 are the funct7 of the four instructions in group ise_g, as
+ * assembler expressions. Each group loads its eight operands, issues its four instructions
+ * back to back (the unit is pipelined) and then stores. */
+#define ISE_PW_POLY(r, a, b, groups, F0, F1, F2, F3) do {                         \
+    uint64_t t0_, t1_, t2_, t3_, t4_, t5_, t6_, t7_;                              \
+    __asm__ volatile(                                                             \
+        ".set ise_g, 0\n\t"                                                       \
+        ".rept " #groups "\n\t"                                                  \
+        "ld %[t0], 32*ise_g+0(%[pa])\n\t"                                         \
+        "ld %[t1], 32*ise_g+0(%[pb])\n\t"                                         \
+        "ld %[t2], 32*ise_g+8(%[pa])\n\t"                                         \
+        "ld %[t3], 32*ise_g+8(%[pb])\n\t"                                         \
+        "ld %[t4], 32*ise_g+16(%[pa])\n\t"                                        \
+        "ld %[t5], 32*ise_g+16(%[pb])\n\t"                                        \
+        "ld %[t6], 32*ise_g+24(%[pa])\n\t"                                        \
+        "ld %[t7], 32*ise_g+24(%[pb])\n\t"                                        \
+        ".insn r CUSTOM_0, 4, " F0 ", %[t0], %[t0], %[t1]\n\t"                   \
+        ".insn r CUSTOM_0, 4, " F1 ", %[t2], %[t2], %[t3]\n\t"                   \
+        ".insn r CUSTOM_0, 4, " F2 ", %[t4], %[t4], %[t5]\n\t"                   \
+        ".insn r CUSTOM_0, 4, " F3 ", %[t6], %[t6], %[t7]\n\t"                   \
+        "sd %[t0], 32*ise_g+0(%[pr])\n\t"                                         \
+        "sd %[t2], 32*ise_g+8(%[pr])\n\t"                                         \
+        "sd %[t4], 32*ise_g+16(%[pr])\n\t"                                        \
+        "sd %[t6], 32*ise_g+24(%[pr])\n\t"                                        \
+        ".set ise_g, ise_g+1\n\t"                                                 \
+        ".endr"                                                                   \
+        : [t0] "=&r"(t0_), [t1] "=&r"(t1_), [t2] "=&r"(t2_), [t3] "=&r"(t3_),     \
+          [t4] "=&r"(t4_), [t5] "=&r"(t5_), [t6] "=&r"(t6_), [t7] "=&r"(t7_)      \
+        : [pr] "r"(r), [pa] "r"(a), [pb] "r"(b)                                   \
+        : "memory");                                                              \
+} while (0)
+
 #endif
 
 /* Butterflies issued together (ISE_NTT_BF8). The unit is pipelined, so on an in-order
@@ -138,24 +241,5 @@ static inline uint64_t ise_np_rd(uint64_t p) {
 #define ISE_NTT_KEM_GS 1
 #define ISE_NTT_DSA_CT 2
 #define ISE_NTT_DSA_GS 3
-
-/* Root-of-unity tables for the butterfly: canonical zeta^brv(k) mod q, without the
- * reference code's Montgomery factor. Computed here from the primitive root rather
- * than converted from the reference tables. */
-static inline uint32_t ise_powmod(uint64_t b, unsigned e, uint64_t q) {
-    uint64_t r = 1;
-    b %= q;
-    while (e) {
-        if (e & 1) r = r * b % q;
-        b = b * b % q;
-        e >>= 1;
-    }
-    return (uint32_t)r;
-}
-static inline unsigned ise_brv(unsigned k, unsigned bits) {
-    unsigned r = 0;
-    for (unsigned i = 0; i < bits; i++) r |= ((k >> i) & 1) << (bits - 1 - i);
-    return r;
-}
 
 #endif

@@ -50,8 +50,8 @@ $(eval $(call dsa,mldsa87,5))
 #   <set>_ise_emu, <set>_ise_bf_emu  the instructions emulated in C, for a native ACVP check
 #   *_prof         -finstrument-functions builds of the above, for per-function profiles
 GEN = $(OUT)/gen
-KEM_ISE_SRC = $(filter-out $(KYBER)/fips202.c $(KYBER)/ntt.c,$(KEM_SRC)) $(GEN)/kem_fips202.c $(GEN)/kem_ntt.c ise_ntt_kem.c
-DSA_ISE_SRC = $(filter-out $(DILITHIUM)/fips202.c $(DILITHIUM)/ntt.c,$(DSA_SRC)) $(GEN)/dsa_fips202.c $(GEN)/dsa_ntt.c ise_ntt_dsa.c
+KEM_ISE_SRC = $(filter-out $(KYBER)/fips202.c $(KYBER)/ntt.c $(KYBER)/poly.c,$(KEM_SRC)) $(GEN)/kem_fips202.c $(GEN)/kem_ntt.c $(GEN)/kem_poly.c ise_ntt_kem.c ise_pwm_kem.c
+DSA_ISE_SRC = $(filter-out $(DILITHIUM)/fips202.c $(DILITHIUM)/ntt.c $(DILITHIUM)/poly.c,$(DSA_SRC)) $(GEN)/dsa_fips202.c $(GEN)/dsa_ntt.c $(GEN)/dsa_poly.c ise_ntt_dsa.c ise_pwm_dsa.c
 KECCAK_SED = 's/^static void KeccakF1600_StatePermute(uint64_t state\[25\])$$/\#include "ise_keccak.h"\n__attribute__((unused)) static void KeccakF1600_StatePermute_sw(uint64_t state[25])/'
 
 $(GEN)/kem_fips202.c: $(KYBER)/fips202.c | $(GEN)
@@ -64,6 +64,14 @@ $(GEN)/kem_ntt.c: $(KYBER)/ntt.c | $(GEN)
 $(GEN)/dsa_ntt.c: $(DILITHIUM)/ntt.c | $(GEN)
 	sed -e 's/^void ntt(int32_t a\[N\]) {$$/void ntt_sw(int32_t a[N]) {/' -e 's/^void invntt_tomont(int32_t a\[N\]) {$$/void invntt_tomont_sw(int32_t a[N]) {/' $< > $@
 	test $$(grep -c '^void \(ntt\|invntt_tomont\)_sw(' $@) = 2
+
+# Pointwise multiplication on pw.mul (beads fpga-6n1.4): ise_pwm_kem.c / ise_pwm_dsa.c
+$(GEN)/kem_poly.c: $(KYBER)/poly.c | $(GEN)
+	sed -e 's/^void poly_basemul_montgomery(poly \*r, const poly \*a, const poly \*b)$$/void poly_basemul_montgomery_sw(poly *r, const poly *a, const poly *b)/' $< > $@
+	test $$(grep -c '^void poly_basemul_montgomery_sw(' $@) = 1
+$(GEN)/dsa_poly.c: $(DILITHIUM)/poly.c | $(GEN)
+	sed -e 's/^void poly_pointwise_montgomery(poly \*c, const poly \*a, const poly \*b) {$$/void poly_pointwise_montgomery_sw(poly *c, const poly *a, const poly *b) {/' $< > $@
+	test $$(grep -c '^void poly_pointwise_montgomery_sw(' $@) = 1
 
 define kem_ise
 $(OUT)/$(1)_ise$(3): pqc_main.c $(OWN_SRC) $(KEM_ISE_SRC) ise.h ise_keccak.h $(VEC)/vectors_$(1).h | $(OUT)

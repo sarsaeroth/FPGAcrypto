@@ -200,39 +200,75 @@
       }
     },
     "ntt_poly_mldsa": {
-      "fmax_mhz": 52.61,
+      "fmax_mhz": 55.23,
       "cycles_min": 1073,
       "cycles_max": 1073,
       "issue_interval": 1073,
-      "ns_min": 20394.5,
-      "ns_max": 20394.5,
+      "ns_min": 19426.7,
+      "ns_max": 19426.7,
       "same_clock": {
         "latency": 1073,
         "issue": 1073,
         "io": 1
       },
       "own_clock": {
-        "latency": 20395,
-        "issue": 20395,
-        "io": 20
+        "latency": 19427,
+        "issue": 19427,
+        "io": 19
       }
     },
     "ntt_poly_mlkem": {
-      "fmax_mhz": 70.5,
+      "fmax_mhz": 70.53,
       "cycles_min": 939,
       "cycles_max": 939,
       "issue_interval": 939,
-      "ns_min": 13318.8,
-      "ns_max": 13318.8,
+      "ns_min": 13314.1,
+      "ns_max": 13314.1,
       "same_clock": {
         "latency": 939,
         "issue": 939,
         "io": 1
       },
       "own_clock": {
-        "latency": 13319,
-        "issue": 13319,
+        "latency": 13315,
+        "issue": 13315,
         "io": 15
+      }
+    },
+    "pwm_mldsa": {
+      "fmax_mhz": 66.23,
+      "cycles_min": 5,
+      "cycles_max": 5,
+      "issue_interval": 1,
+      "ns_min": 75.5,
+      "ns_max": 75.5,
+      "same_clock": {
+        "latency": 5,
+        "issue": 1,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 76,
+        "issue": 16,
+        "io": 16
+      }
+    },
+    "pwm_mlkem": {
+      "fmax_mhz": 91.18,
+      "cycles_min": 9,
+      "cycles_max": 9,
+      "issue_interval": 1,
+      "ns_min": 98.7,
+      "ns_max": 98.7,
+      "same_clock": {
+        "latency": 9,
+        "issue": 1,
+        "io": 1
+      },
+      "own_clock": {
+        "latency": 99,
+        "issue": 11,
+        "io": 11
       }
     }
   }

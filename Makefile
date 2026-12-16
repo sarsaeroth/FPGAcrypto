@@ -23,7 +23,8 @@ NEXTPNR ?= nextpnr-ecp5
 SYNTH = YOSYS=$(YOSYS) NEXTPNR=$(NEXTPNR) bash scripts/synth_ecp5.sh
 SYNTH_TARGETS = synth_aes_basic synth_aes_mask synth_aes_hiding synth_aes_fault \
 	synth_keccak synth_ntt_mlkem synth_ntt_mldsa synth_ntt_poly_mlkem synth_ntt_poly_mldsa \
-	synth_ntt_poly2_mlkem synth_ntt_poly2_mldsa synth_ntt_poly4_mlkem synth_ntt_poly4_mldsa
+	synth_ntt_poly2_mlkem synth_ntt_poly2_mldsa synth_ntt_poly4_mlkem synth_ntt_poly4_mldsa \
+	synth_pwm_mlkem synth_pwm_mldsa
 # Not in `make synth`: the RSA designs' single-cycle 64-bit % and / did not finish
 # Yosys synthesis within 30 minutes (beads fpga-s4b). The targets remain for experiments.
 SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
@@ -32,9 +33,9 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
-all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa example
+all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa example
 
 aes_basic:
 	$(VERILATOR) $(VFLAGS) --top-module aes --Mdir $(AES_BASIC_DIR) \
@@ -112,9 +113,21 @@ $(eval $(call ntt_poly_rule,ntt_poly2_mldsa,obj_dir_ntt_poly2_mldsa,8380417,23,2
 $(eval $(call ntt_poly_rule,ntt_poly4_mlkem,obj_dir_ntt_poly4_mlkem,3329,12,4,third_party/kyber/ref))
 $(eval $(call ntt_poly_rule,ntt_poly4_mldsa,obj_dir_ntt_poly4_mldsa,8380417,23,4,third_party/dilithium/ref))
 
-# Twiddle-factor ROM of ntt_poly (Python pow())
+# Twiddle-factor ROM of ntt_poly, and the base-multiplication roots of pwm (Python pow())
 ntt_zetas:
 	python3 -I scripts/gen_ntt_zetas.py > designs/ntt_poly_zetas.v
+	python3 -I scripts/gen_ntt_zetas.py --pwm > designs/pwm_zetas.v
+
+# Pointwise multiplication unit (beads fpga-6n1.4); expected values from the reference code
+pwm_mlkem:
+	$(VERILATOR) $(VFLAGS) --top-module pwm --Mdir obj_dir_pwm_mlkem \
+		-GQ=3329 -GW=12 -GRB=16 -GKEM=1 -CFLAGS "-DPWM_KEM=1 -I$(CURDIR)/third_party/kyber/ref" \
+		./designs/pwm.v ./designs/pwm_zetas.v ./testbenches/pwm.cpp \
+		./third_party/kyber/ref/ntt.c ./third_party/kyber/ref/reduce.c
+pwm_mldsa:
+	$(VERILATOR) $(VFLAGS) --top-module pwm --Mdir obj_dir_pwm_mldsa \
+		-GQ=8380417 -GW=23 -GRB=32 -GKEM=0 -CFLAGS "-DPWM_KEM=0 -I$(CURDIR)/third_party/dilithium/ref" \
+		./designs/pwm.v ./designs/pwm_zetas.v ./testbenches/pwm.cpp ./third_party/dilithium/ref/reduce.c
 
 example:
 	$(VERILATOR) $(VFLAGS) --top-module hello --Mdir $(EXAMPLE_DIR) \
@@ -137,6 +150,8 @@ TESTS = AES_Basic:$(AES_BASIC_DIR)/Vaes_basic \
 	NTT_poly_2_lanes_ML-DSA:obj_dir_ntt_poly2_mldsa/Vntt_poly \
 	NTT_poly_4_lanes_ML-KEM:obj_dir_ntt_poly4_mlkem/Vntt_poly \
 	NTT_poly_4_lanes_ML-DSA:obj_dir_ntt_poly4_mldsa/Vntt_poly \
+	PWM_ML-KEM:obj_dir_pwm_mlkem/Vpwm \
+	PWM_ML-DSA:obj_dir_pwm_mldsa/Vpwm \
 	Example:$(EXAMPLE_DIR)/Vhello
 
 # Runs every testbench even if some fail, then exits non-zero if any failed
@@ -354,6 +369,8 @@ synth_ntt_poly2_mlkem: ; $(SYNTH) ntt_poly2_mlkem ntt_poly_reg "designs/ntt_poly
 synth_ntt_poly2_mldsa: ; $(SYNTH) ntt_poly2_mldsa ntt_poly_reg "designs/ntt_poly.v designs/ntt_poly_zetas.v designs/ntt_bf.v designs/synth_wrappers/ntt_poly_reg.v" Q=8380417 W=23 LANES=2
 synth_ntt_poly4_mlkem: ; $(SYNTH) ntt_poly4_mlkem ntt_poly_reg "designs/ntt_poly.v designs/ntt_poly_zetas.v designs/ntt_bf.v designs/synth_wrappers/ntt_poly_reg.v" Q=3329 W=12 LANES=4
 synth_ntt_poly4_mldsa: ; $(SYNTH) ntt_poly4_mldsa ntt_poly_reg "designs/ntt_poly.v designs/ntt_poly_zetas.v designs/ntt_bf.v designs/synth_wrappers/ntt_poly_reg.v" Q=8380417 W=23 LANES=4
+synth_pwm_mlkem: ; $(SYNTH) pwm_mlkem pwm_reg "designs/pwm.v designs/pwm_zetas.v designs/synth_wrappers/pwm_reg.v" Q=3329 W=12 RB=16 KEM=1
+synth_pwm_mldsa: ; $(SYNTH) pwm_mldsa pwm_reg "designs/pwm.v designs/pwm_zetas.v designs/synth_wrappers/pwm_reg.v" Q=8380417 W=23 RB=32 KEM=0
 
 # Combine synthesis reports with the testbench CYCLES lines into a results table
 synth_report:
@@ -385,4 +402,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa obj_dir_pwm_mlkem obj_dir_pwm_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa

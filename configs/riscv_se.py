@@ -16,7 +16,8 @@ become MinorCPU functional units whose latency and issue interval come from
 results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-set picks
 the NTT cores' modulus (mlkem or mldsa), --ise-lanes the polynomial unit's butterflies per
 cycle (1, 2 or 4: core ntt_poly_<set>, ntt_poly2_<set>, ntt_poly4_<set>), --ise-aes the AES
-core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9). Moving a Keccak lane or an NTT coefficient pair
+core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9); the pointwise
+multiplication unit (pw.mul, beads fpga-6n1.4) is core pwm_<set>. Moving a Keccak lane or an NTT coefficient pair
 takes one cycle of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore
 functional-unit latency, and O3 would execute the Keccak unit's hidden-state instructions
 out of order.
@@ -101,6 +102,7 @@ if args.ise != "none":
         ("PqcNtt", "ntt_" + args.ise_set, "op"),
         ("PqcNttPoly", poly, "op"),
         ("PqcNttPolyIo", poly, "io"),
+        ("PqcPwm", "pwm_" + args.ise_set, "op"),
         ("AesUnit", args.ise_aes, "op"),
         ("AesUnitIo", args.ise_aes, "io"),
     ):

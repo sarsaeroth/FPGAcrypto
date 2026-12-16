@@ -23,7 +23,7 @@ CATEGORIES = [
 ]
 
 
-KERNELS = r"KeccakF1600_StatePermute|ntt|invntt|invntt_tomont"
+KERNELS = r"KeccakF1600_StatePermute|ntt|invntt|invntt_tomont|poly_basemul_montgomery|poly_pointwise_montgomery"
 
 
 def short(name):
@@ -74,6 +74,14 @@ def main():
         print("| operation | kernel | calls | cycles per call |")
         print("|---|---|---|---|")
         for label, funcs in prof.items():
+            # ML-KEM's poly_basemul_montgomery calls basemul() (another file, not inlined) per
+            # coefficient pair; charge those cycles to it, so baseline and pw.mul builds compare
+            # whole polynomials. Each of the 128 instrumented basemul calls adds its own
+            # instrumentation overhead to the baseline figure.
+            if "basemul" in funcs and "poly_basemul_montgomery" in funcs:
+                funcs = dict(funcs)
+                pb = funcs["poly_basemul_montgomery"]
+                funcs["poly_basemul_montgomery"] = [pb[0], pb[1] + funcs["basemul"][1]]
             for name, (calls, cyc) in sorted(funcs.items()):
                 if calls and re.fullmatch(KERNELS, name):
                     print(f"| {label} | {name} | {calls} | {cyc // calls} |")

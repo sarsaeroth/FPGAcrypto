@@ -20,10 +20,10 @@ index ab43e7c..4a95738 100644
          ss << ", " << registerName(srcRegIdx(1));
      if (_numSrcRegs >= 3)
 diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
-index 5252e9d..1bbdba0 100644
+index 5252e9d..d92d336 100644
 --- a/src/arch/riscv/isa/decoder.isa
 +++ b/src/arch/riscv/isa/decoder.isa
-@@ -1333,6 +1333,138 @@ decode QUADRANT default Unknown::unknown() {
+@@ -1333,6 +1333,159 @@ decode QUADRANT default Unknown::unknown() {
              }
          }
  
@@ -116,6 +116,27 @@ index 5252e9d..1bbdba0 100644
 +                    }}, AesUnitIoOp);
 +                }
 +            }
++            // pw.mul rd, rs1, rs2: pointwise multiplication unit (beads fpga-6n1.4,
++            // pqc_ise.hh pwMul). funct7 = root index (0..63, ML-KEM) or 64 (ML-DSA)
++            0x4: decode FUNCT7 {
++                format ROp {
++                    0x40: pw_mul_dsa({{
++                        uint64_t r;
++                        if (!pqc_ise::pwMul(Rs1, Rs2, 64, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "pw.mul coefficient not in (-q, q)", machInst);
++                        Rd = r;
++                    }}, PqcPwmOp);
++                    default: pw_mul_kem({{
++                        const unsigned f7 = bits(machInst, 31, 25);
++                        uint64_t r;
++                        if (f7 >= 64 || !pqc_ise::pwMul(Rs1, Rs2, f7, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "pw.mul root index or coefficient out of range", machInst);
++                        Rd = r;
++                    }}, PqcPwmOp);
++                }
++            }
 +            // Polynomial NTT unit (beads fpga-6n1.3). funct7 = op << 2 | dsa << 1 | inverse
 +            //   np.wr rs1, rs2: coefficients 2*rs1, 2*rs1+1 <= rs2[31:0], rs2[63:32] (canonical)
 +            //   np.rd rd, rs1:  rd <= coefficient 2*rs1 | coefficient 2*rs1+1 << 32
@@ -162,7 +183,7 @@ index 5252e9d..1bbdba0 100644
          0x03: decode FUNCT3 {
              format FenceOp {
                  0x0: fence({{
-@@ -2376,7 +2508,9 @@ decode QUADRANT default Unknown::unknown() {
+@@ -2376,7 +2529,9 @@ decode QUADRANT default Unknown::unknown() {
                      0x1b: decode BS {
                          0x0: decode RVTYPE {
                              0x1: aes64esm({{
@@ -187,10 +208,10 @@ index b4be0e4..feefeb3 100644
  #include <string>
 diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
 new file mode 100644
-index 0000000..cf73179
+index 0000000..c9ab42f
 --- /dev/null
 +++ b/src/arch/riscv/pqc_ise.hh
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,388 @@
 +/*
 + * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
 + * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
@@ -356,6 +377,55 @@ index 0000000..cf73179
 +            }
 +        }
 +    }
++}
++
++// Pointwise multiplication unit (designs/pwm.v, beads fpga-6n1.4), pw.mul. Fields of rs1
++// and rs2 are signed coefficients, which must lie in (-q, q); results are canonical.
++//   funct7 < 64, ML-KEM: four 16-bit fields, two degree-1 pairs; pair 0 multiplied modulo
++//     X^2 - zeta, pair 1 modulo X^2 + zeta, zeta = 17^brv7(64 + funct7) mod 3329, and the
++//     products scaled by 2^-16 (the reference poly_basemul_montgomery()).
++//   funct7 = 64, ML-DSA: two 32-bit fields, c_i = a_i b_i 2^-32 mod 8380417 (the reference
++//     poly_pointwise_montgomery()).
++// Returns false for an operand out of range.
++inline bool
++pwMul(uint64_t rs1, uint64_t rs2, unsigned funct7, uint64_t &rd)
++{
++    const bool dsa = funct7 == 64;
++    const int64_t q = dsa ? 8380417 : 3329;
++    const unsigned fields = dsa ? 2 : 4, width = dsa ? 32 : 16;
++    int64_t a[4], b[4];
++    for (unsigned i = 0; i < fields; i++) {
++        if (dsa) {
++            a[i] = (int32_t)(uint32_t)(rs1 >> (32 * i));
++            b[i] = (int32_t)(uint32_t)(rs2 >> (32 * i));
++        } else {
++            a[i] = (int16_t)(uint16_t)(rs1 >> (16 * i));
++            b[i] = (int16_t)(uint16_t)(rs2 >> (16 * i));
++        }
++        if (a[i] <= -q || a[i] >= q || b[i] <= -q || b[i] >= q)
++            return false;
++        a[i] = (a[i] + q) % q;
++        b[i] = (b[i] + q) % q;
++    }
++    // 2^-RB mod q
++    const uint64_t rinv = powMod(dsa ? (1ULL << 32) % q : (1ULL << 16) % q, q - 2, q);
++    uint64_t c[4];
++    if (dsa) {
++        for (unsigned i = 0; i < 2; i++)
++            c[i] = (uint64_t)(a[i] * b[i] % q) * rinv % q;
++    } else {
++        const uint64_t z = powMod(17, bitRev(64 + funct7, 7), q);
++        for (unsigned p = 0; p < 2; p++) {
++            const uint64_t zp = p ? (q - z) % q : z;
++            const uint64_t a0 = a[2 * p], a1 = a[2 * p + 1], b0 = b[2 * p], b1 = b[2 * p + 1];
++            c[2 * p] = (a0 * b0 + (a1 * b1 % q) * zp) % q * rinv % q;
++            c[2 * p + 1] = (a0 * b1 + a1 * b0) % q * rinv % q;
++        }
++    }
++    rd = 0;
++    for (unsigned i = 0; i < fields; i++)
++        rd |= c[i] << (width * i);
++    return true;
 +}
 +
 +// AES-128 block unit (beads fpga-mu9): the AES cores (designs/aes_*.v) as one custom
@@ -531,10 +601,10 @@ index 0000000..cf73179
 +
 +#endif // __ARCH_RISCV_PQC_ISE_HH__
 diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
-index 704b3b3..3ea3d7a 100644
+index 704b3b3..9570858 100644
 --- a/src/cpu/FuncUnit.py
 +++ b/src/cpu/FuncUnit.py
-@@ -95,6 +95,13 @@ class OpClass(Enum):
+@@ -95,6 +95,14 @@ class OpClass(Enum):
          "SimdSm3",
          "SimdSm4e",
          "SimdCrc",
@@ -543,16 +613,17 @@ index 704b3b3..3ea3d7a 100644
 +        "PqcNtt",
 +        "PqcNttPoly",
 +        "PqcNttPolyIo",
++        "PqcPwm",
 +        "AesUnit",
 +        "AesUnitIo",
          "SimdPredAlu",
          "SimdDotProd",
          "Matrix",
 diff --git a/src/cpu/op_class.hh b/src/cpu/op_class.hh
-index 0613e55..2f6aee1 100644
+index 0613e55..73993e0 100644
 --- a/src/cpu/op_class.hh
 +++ b/src/cpu/op_class.hh
-@@ -105,6 +105,13 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
+@@ -105,6 +105,14 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
  static const OpClass SimdSm3Op = enums::SimdSm3;
  static const OpClass SimdSm4eOp = enums::SimdSm4e;
  static const OpClass SimdCrcOp = enums::SimdCrc;
@@ -561,6 +632,7 @@ index 0613e55..2f6aee1 100644
 +static const OpClass PqcNttOp = enums::PqcNtt;
 +static const OpClass PqcNttPolyOp = enums::PqcNttPoly;
 +static const OpClass PqcNttPolyIoOp = enums::PqcNttPolyIo;
++static const OpClass PqcPwmOp = enums::PqcPwm;
 +static const OpClass AesUnitOp = enums::AesUnit;
 +static const OpClass AesUnitIoOp = enums::AesUnitIo;
  static const OpClass SimdPredAluOp = enums::SimdPredAlu;

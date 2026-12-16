@@ -33,7 +33,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 kyberslash_rv64 kyberslash_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa example
 
@@ -248,6 +248,21 @@ build/sca/cpa_pair: scripts/cpa_pair.c
 	$(CC) -O3 -march=native -fopenmp -Wall -o $@ $< -lm
 sca_kem_gem5: kem_pw_rv64 build/sca/cpa_pair
 	GEM5="$(GEM5_RISCV)" bash scripts/run_sca_kem_gem5.sh
+
+# KyberSlash (beads fpga-3qk.6): the victim with poly.c / polyvec.c from the commit before the fix
+# (read from the submodule's history, never checked out) and as pinned
+KYBER_REF = third_party/kyber/ref
+KS_SRC = sw/sca/kyberslash.c $(addprefix $(KYBER_REF)/,kem.c indcpa.c ntt.c cbd.c reduce.c verify.c fips202.c symmetric-shake.c)
+kyberslash_rv64:
+	@mkdir -p build/sca/slash
+	git -C third_party/kyber show bc8e640^:ref/poly.c > build/sca/slash/poly.c
+	git -C third_party/kyber show bc8e640^:ref/polyvec.c > build/sca/slash/polyvec.c
+	$(RISCV_DOCKER) -c '$$CC -O2 -Wall -Wextra -static -DKYBER_K=3 -I$(KYBER_REF) -o build/sca/kyberslash_slash $(KS_SRC) build/sca/slash/poly.c build/sca/slash/polyvec.c && \
+		$$CC -O2 -Wall -Wextra -static -DKYBER_K=3 -I$(KYBER_REF) -o build/sca/kyberslash_fixed $(KS_SRC) $(KYBER_REF)/poly.c $(KYBER_REF)/polyvec.c && \
+		n=$$($${CROSS_TRIPLE}-objdump -d build/sca/kyberslash_slash | awk "/<pqcrystals_kyber768_ref_poly_tomsg>:/,/ret/" | grep -c divw); \
+		echo "pre-fix poly_tomsg: $$n divw"; [ $$n -ge 1 ]'
+kyberslash_gem5: kyberslash_rv64
+	GEM5="$(GEM5_RISCV)" bash scripts/run_kyberslash_gem5.sh
 
 # Differential fault analysis of the AES variants (beads fpga-3qk.3): inject faults
 # (`make dfa_faults`, Verilator image), then attack (`make dfa`, native Python + cryptography).

@@ -149,6 +149,26 @@ What this does not show:
 - The interface. The window starts after the inputs are applied, and top-level ports are not sample points: every variant receives an unmasked plaintext and returns the ciphertext, which the test would trivially flag.
 - RSA with TVLA. The RSA cores are attacked above but have no leakage test (beads `fpga-b45`).
 
+### ML-KEM: timing (KyberSlash)
+Before December 2023, the pq-crystals reference compressed decrypted coefficients with `(2t + q/2) / q`, a division of secret-dependent data ([KyberSlash](https://kyberslash.cr.yp.to/)). GCC 11 at -O2 compiles it to a RISC-V `divw`, and many cores' dividers finish early on small quotients. gem5's divider takes a fixed time, so `configs/riscv_se.py --div early-out` models an early-terminating one: 3 cycles plus one per quotient bit. MinorCPU issued a divide's dependents on its static latency estimate and absorbed the extra cycles, so the gem5 patch makes them wait for the actual result.
+
+`make kyberslash_gem5` (`sw/sca/kyberslash.c`, `scripts/kyberslash.py`) attacks ML-KEM-768 decapsulation:
+- **Queries.** The attacker crafts ciphertexts in which every decrypted coefficient but one takes the same division time and decrypts to the same message bit whatever the secret is. The remaining coefficient's division time then depends on whether the target secret coefficient s_i is above or below a threshold.
+- **Classification.** Four such queries per coefficient tell s_i ∈ {-2, ..., 2} apart by which ones run one cycle faster.
+- **Victims.** `poly.c` / `polyvec.c` from the commit before the fix (`bc8e640^`, read from the submodule's history), and the pinned reference, which multiplies and shifts instead.
+
+Results (`results/kyberslash.md`):
+
+| victim | divider | recovered | |
+|---|---|---|---|
+| pre-fix reference | early-out | **256 / 256** | 4 decapsulations per coefficient, one-cycle differences |
+| fixed reference | early-out | 25 / 64 | = the zero coefficients, what guessing 0 gives |
+| pre-fix reference | fixed latency | 25 / 64 | = guessing 0 |
+
+- **One cycle is enough when nothing else varies.** gem5 runs are deterministic, so the timing difference is exactly 0 or 1 cycle. With simulated Gaussian noise the attacker averages: 256 measurements per query at σ = 1 cycle, 2,048 at σ = 4 and 32,768 at σ = 16, growing roughly with σ². That is 33 million decapsulations for a whole polynomial at σ = 16.
+- **Both fixes work alone.** A constant-time divider stops the leak in hardware; the fixed code removes the division in software. The attack needs both a data-dependent instruction and a secret reaching it.
+- Getting a clean signal took care on the measurement side: printing between timed runs moved timings by about 100 cycles, and the first decapsulations ran cold. The harness measures after warm-up runs and prints only at the end.
+
 ## PQC software baseline
 `sw/pqc/` builds the pq-crystals reference ML-KEM (FIPS 203) and ML-DSA (FIPS 204) code (submodules in `third_party/`) for all six parameter sets and checks it against NIST's ACVP test vectors (key generation, encapsulation, decapsulation with valid and modified ciphertexts, deterministic and hedged signing, and verification of valid and modified signatures). This is the "no accelerator" baseline that custom instructions will be measured against.
 
@@ -255,6 +275,7 @@ make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
 make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software AES)
 make cpa_pwm_traces / make cpa_pwm # ML-KEM: CPA on the pointwise multiplication unit (+ t-test)
 make sca_kem_gem5 # ML-KEM: the same attack on reference and pw.mul software on gem5
+make kyberslash_gem5 # ML-KEM: KyberSlash timing attack (pre-fix vs fixed reference, early-out divider)
 make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts

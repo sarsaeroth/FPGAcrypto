@@ -16,11 +16,19 @@ become MinorCPU functional units whose latency and issue interval come from
 results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-set picks
 the NTT cores' modulus (mlkem or mldsa), --ise-lanes the polynomial unit's butterflies per
 cycle (1, 2 or 4: core ntt_poly_<set>, ntt_poly2_<set>, ntt_poly4_<set>), --ise-aes the AES
-core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9); the pointwise
-multiplication unit (pw.mul, beads fpga-6n1.4) is core pwm_<set>. Moving a Keccak lane or an NTT coefficient pair
-takes one cycle of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore
-functional-unit latency, and O3 would execute the Keccak unit's hidden-state instructions
-out of order.
+core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9); the pointwise multiplication unit (pw.mul, beads
+fpga-6n1.4) is core pwm_<set>. Moving a Keccak lane or an NTT coefficient pair takes one cycle
+of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore functional-unit latency,
+and O3 would execute the Keccak unit's hidden-state instructions out of order.
+
+--div early-out replaces MinorCPU's fixed 9-cycle integer divider with an early-terminating one
+(beads fpga-3qk.6), as on many real cores: 3 cycles plus one per quotient bit, i.e. plus
+max(0, ceil(log2 rs1) - ceil(log2 rs2) + 1) on the unsigned register values. The extra cycles
+are a MinorFUTiming extraCommitLatExpr over the source registers (as gem5's ARM HPI model does
+for SDIV). MinorCPU would still issue the divide's dependents on its static estimate and absorb
+the extra cycles, so the gem5 patch marks such an instruction's destinations unpredictable
+until it commits. This is what makes the pre-KyberSlash reference's division by q leak
+(sw/sca/kyberslash.c).
 """
 import argparse
 import json
@@ -49,12 +57,16 @@ parser.add_argument("--ise-lanes", type=int, choices=[1, 2, 4], default=1,
 parser.add_argument("--ise-aes", default="aes_basic",
                     help="RTL core behind the AES block unit (aes_basic, aes_mask, aes_hiding, aes_fault)")
 parser.add_argument("--hw-latency", default="results/hw_latency.json")
+parser.add_argument("--div", choices=["fixed", "early-out"], default="fixed",
+                    help="integer divider: gem5's fixed 9 cycles, or early-out (data-dependent)")
 parser.add_argument("binary")
 parser.add_argument("args", nargs=argparse.REMAINDER)
 args = parser.parse_args()
 
 # The AES block unit's functional model follows its core (aes_fault: two lanes, compared)
 os.environ["FPGACRYPTO_AES_CORE"] = args.ise_aes
+if args.div != "fixed" and args.cpu != "minor":
+    parser.error("--div needs --cpu minor")
 if args.ise != "none":
     if args.cpu != "minor":
         parser.error("--ise needs --cpu minor")
@@ -72,8 +84,9 @@ board.set_se_binary_workload(BinaryResource(local_path=args.binary), arguments=a
 for core in board.get_processor().get_cores():
     for process in core.core.workload:
         process.release = "6.8.0"
-if args.ise != "none":
-    from m5.objects import MinorFU, MinorFUPool
+units = []
+if args.ise != "none" or args.div != "fixed":
+    from m5.objects import MinorFU, MinorFUPool, MinorFUTiming
     from m5.objects.BaseMinorCPU import (
         MinorDefaultFloatSimdFU,
         MinorDefaultIntDivFU,
@@ -84,16 +97,38 @@ if args.ise != "none":
         MinorDefaultPredFU,
         minorMakeOpClassSet,
     )
+    from m5.objects.TimingExpr import (
+        TimingExprBin,
+        TimingExprIf,
+        TimingExprLiteral,
+        TimingExprSrcReg,
+        TimingExprUn,
+    )
 
     from m5.util.convert import toFrequency
 
+    if args.div == "early-out":
+        def bits(i):
+            return TimingExprUn(op="timingExprSizeInBits", arg=TimingExprSrcReg(index=i))
+        quotient_bits = TimingExprIf(
+            cond=TimingExprBin(op="timingExprULessThan", left=TimingExprSrcReg(index=0),
+                               right=TimingExprSrcReg(index=1)),
+            trueExpr=TimingExprLiteral(value=0),
+            falseExpr=TimingExprBin(op="timingExprSub", left=TimingExprBin(
+                op="timingExprAdd", left=bits(0), right=TimingExprLiteral(value=1)), right=bits(1)))
+        div_fu = MinorFU(opClasses=minorMakeOpClassSet(["IntDiv"]), opLat=3, issueLat=3,
+                         timings=[MinorFUTiming(description="early-out div", mask=0, match=0, srcRegsRelativeLats=[],
+                                                extraCommitLatExpr=quotient_bits)])
+        print("divider: early-out, 3 cycles + 1 per quotient bit")
+    else:
+        div_fu = MinorDefaultIntDivFU()
+if args.ise != "none":
     with open(args.hw_latency) as f:
         hw = json.load(f)
     # The own-clock numbers are CPU cycles at the clock synth_report.py was given.
     if abs(toFrequency(args.clock) - hw["cpu_mhz"] * 1e6) > 1:
         parser.error(f"{args.hw_latency} is for a {hw['cpu_mhz']} MHz CPU, not {args.clock}")
     poly = "ntt_poly" + ("" if args.ise_lanes == 1 else str(args.ise_lanes)) + "_" + args.ise_set
-    units = []
     # (op class, core, which cost): the operation itself, or one transfer through the core's
     # host port (io: a Keccak lane, an NTT coefficient pair), which takes one core cycle
     for op_class, core, what in (
@@ -110,10 +145,11 @@ if args.ise != "none":
         lat, iss = (t["latency"], t["issue"]) if what == "op" else (t["io"], t["io"])
         units.append(MinorFU(opClasses=minorMakeOpClassSet([op_class]), opLat=lat, issueLat=iss))
         print(f"ISE {op_class} <- {core} {what} ({args.ise} clock): latency {lat}, issue {iss}")
+if args.ise != "none" or args.div != "fixed":
     for core in board.get_processor().get_cores():
-        # MinorDefaultFUPool's units, plus the two accelerators
+        # MinorDefaultFUPool's units (with the chosen divider), plus the accelerators
         core.core.executeFuncUnits = MinorFUPool(funcUnits=[
-            MinorDefaultIntFU(), MinorDefaultIntFU(), MinorDefaultIntMulFU(), MinorDefaultIntDivFU(),
+            MinorDefaultIntFU(), MinorDefaultIntFU(), MinorDefaultIntMulFU(), div_fu,
             MinorDefaultFloatSimdFU(), MinorDefaultPredFU(), MinorDefaultMemFU(), MinorDefaultMiscFU(),
         ] + units)
 Simulator(board=board).run()

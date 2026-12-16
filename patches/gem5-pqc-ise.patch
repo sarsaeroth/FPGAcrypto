@@ -619,6 +619,58 @@ index 704b3b3..9570858 100644
          "SimdPredAlu",
          "SimdDotProd",
          "Matrix",
+diff --git a/src/cpu/minor/dyn_inst.hh b/src/cpu/minor/dyn_inst.hh
+index 07f4c43..9355932 100644
+--- a/src/cpu/minor/dyn_inst.hh
++++ b/src/cpu/minor/dyn_inst.hh
+@@ -227,6 +227,11 @@ class MinorDynInst : public RefCounted
+     Cycles extraCommitDelay{0};
+     TimingExpr *extraCommitDelayExpr = nullptr;
+ 
++    /** The destinations' ready time depends on operand values (an
++     *  extraCommitLatExpr), so it is unknown at issue: dependents wait for
++     *  this instruction to commit, as for a load (FPGAcrypto patch) */
++    bool unpredictableDests = false;
++
+     /** Once issued, extraCommitDelay becomes minimumCommitCycle
+      *  to account for delay in absolute time */
+     Cycles minimumCommitCycle{0};
+diff --git a/src/cpu/minor/execute.cc b/src/cpu/minor/execute.cc
+index 7ff07e1..2f350de 100644
+--- a/src/cpu/minor/execute.cc
++++ b/src/cpu/minor/execute.cc
+@@ -718,6 +718,11 @@ Execute::issue(ThreadID thread_id)
+                         inst->extraCommitDelay = extra_dest_retire_lat;
+                         inst->extraCommitDelayExpr =
+                             extra_dest_retire_lat_expr;
++                        /* A data-dependent latency is only known at
++                         *  commit, when it is evaluated: dependents must not
++                         *  issue on the static estimate (FPGAcrypto patch) */
++                        inst->unpredictableDests =
++                            extra_dest_retire_lat_expr != NULL;
+ 
+                         if (issued_mem_ref) {
+                             /* Remember which instruction this memory op
+@@ -774,7 +779,8 @@ Execute::issue(ThreadID thread_id)
+                             extra_dest_retire_lat +
+                             extra_assumed_lat,
+                             cpu.getContext(thread_id),
+-                            issued_mem_ref && extra_assumed_lat == Cycles(0));
++                            (issued_mem_ref && extra_assumed_lat == Cycles(0)) ||
++                            inst->unpredictableDests);
+ 
+                         /* Push the instruction onto the inFlight queue so
+                          *  it can be committed in order */
+@@ -1444,7 +1450,8 @@ Execute::commit(ThreadID thread_id, bool only_commit_microops, bool discard,
+                 lsq.completeMemBarrierInst(inst, committed_inst);
+             }
+ 
+-            scoreboard[thread_id].clearInstDests(inst, inst->isMemRef());
++            scoreboard[thread_id].clearInstDests(inst,
++                inst->isMemRef() || inst->unpredictableDests);
+         }
+ 
+         /* Handle per-cycle instruction counting */
 diff --git a/src/cpu/op_class.hh b/src/cpu/op_class.hh
 index 0613e55..73993e0 100644
 --- a/src/cpu/op_class.hh

@@ -83,6 +83,7 @@ make dfa_gem5   # the same DFA on Zkne software (+ encrypt-twice) and the AES bl
 make sca_rsa_traces / make sca_rsa  # SPA and ladder CPA on the RSA cores -> results/sca_rsa.md
 make sca_gem5   # software leakage traces from gem5's instruction trace + CPA -> results/sca_gem5.md
 make aes_ise_gem5 # AES: byte / T-table software, Zkne, AES block unit per RTL core -> results/aes_ise_gem5.md
+make kyberslash_gem5  # KyberSlash timing attack on pre-fix / fixed ML-KEM, early-out divider -> results/kyberslash.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} pwm_mlkem pwm_mldsa example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
@@ -174,6 +175,12 @@ make clean
   for the exhaustive q^2 pair search on `pw.mul`), both into `results/cpa_mlkem.md`. The RTL attack chains through the
   pipeline's Hamming distances (each operation modelled against the previous one as recovered), so one wrong coefficient
   derails the rest of its lane; candidate lists must always include 0 (a zero coefficient makes every product constant).
+- KyberSlash (`fpga-3qk.6`): `configs/riscv_se.py --div early-out` gives `divw` a data-dependent latency
+  (`extraCommitLatExpr`). MinorCPU issues dependents on a static scoreboard estimate, so the patch marks such
+  instructions' destinations unpredictable (`MinorDynInst::unpredictableDests`); without it the extra delay is absorbed.
+  The victim is the kyber commit before the fix (`bc8e640^`, poly.c/polyvec.c via `git show`, never a checkout);
+  `make kyberslash_rv64` checks that `poly_tomsg` still has a `divw`. Measure after warm-up decapsulations and print
+  only at the end: printf between timed runs moved timings by ~100 cycles, more than the 1-cycle signal.
 - gem5 leakage (`scripts/gem5_leakage.py`): needs `--debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol`
   (without ExecUser gem5 traces nothing in SE mode). Bracket each operation with `sca_begin()`/`sca_end()`
   (`sw/sca/sca_markers.h`); windows must have equal instruction counts. Build with

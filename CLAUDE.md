@@ -169,6 +169,11 @@ make clean
   counts success only if the recovered key encrypts recorded plaintexts under OpenSSL. A protected
   design's "fail" needs a positive control the same attack breaks (`aes_mask_fixed`), or it may only
   mean the model does not fit the design.
+- ML-KEM CPA (`fpga-3qk.5`): `make cpa_pwm` (RTL, `testbenches/cpa_pwm.cpp`, `scripts/cpa_mlkem.py`,
+  `scripts/tvla_pwm.py`) and `make sca_kem_gem5` (`sw/sca/kem_pwm.c`, `scripts/run_sca_kem_gem5.sh`, `scripts/cpa_pair.c`
+  for the exhaustive q^2 pair search on `pw.mul`), both into `results/cpa_mlkem.md`. The RTL attack chains through the
+  pipeline's Hamming distances (each operation modelled against the previous one as recovered), so one wrong coefficient
+  derails the rest of its lane; candidate lists must always include 0 (a zero coefficient makes every product constant).
 - gem5 leakage (`scripts/gem5_leakage.py`): needs `--debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol`
   (without ExecUser gem5 traces nothing in SE mode). Bracket each operation with `sca_begin()`/`sca_end()`
   (`sw/sca/sca_markers.h`); windows must have equal instruction counts. Build with

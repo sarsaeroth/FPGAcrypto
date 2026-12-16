@@ -25,7 +25,14 @@ The inputs come from the program's stdout (KEY / PT ... CT ... lines, sw/sca/aes
 Every window must have the same number of instructions (constant-time control flow); if
 not, the script stops and reports the lengths, which is itself a timing leak.
 
+With --format pwm it writes the ML-KEM format of testbenches/cpa_pwm.cpp instead ("PWM1":
+the secret polynomial, then per window u_hat and the samples), from "PASSES", "SECRET" and "U"
+lines (sw/sca/kem_pwm.c; values are taken modulo q = 3329). --select REGEX keeps only the
+samples of instructions whose disassembly matches (e.g. the pw.mul results: the attacker knows
+the code, so knows which instructions they are).
+
 Usage: gem5_leakage.py TRACE.gz SIMOUT OUT [--model hd|hw] [--sigma S] [--seed N]
+                       [--format cpa|pwm] [--select REGEX]
 """
 import argparse
 import gzip
@@ -39,8 +46,9 @@ LINE = re.compile(r"^\s*\d+: \S+: (0x[0-9a-f]+) @(\S+)\s*: (.*?)\s*:(?:\s+D=0x([
 DROPPED = [0]
 
 
-def windows(path):
-    """Yields, per window, the list of result values (None = no result)."""
+def windows(path, insns=None):
+    """Yields, per window, the list of result values (None = no result). If `insns` is a list,
+    the first window's disassembly is appended to it."""
     inside, cur, prev = False, [], None
     opener = gzip.open if path.endswith(".gz") else open
     with opener(path, "rt", errors="replace") as f:
@@ -61,10 +69,13 @@ def windows(path):
             elif fn == "sca_end":
                 if inside:
                     yield cur
+                    insns = None
                 inside = False
             elif inside:
                 # The call into sca_end is the window's last instruction; it is recorded like any other
                 cur.append(int(val, 16) if val is not None else None)
+                if insns is not None:
+                    insns.append(m.group(3))
     if inside:
         sys.exit("trace ended inside a window")
 
@@ -88,7 +99,11 @@ def main():
     ap.add_argument("--model", choices=["hd", "hw"], default="hd")
     ap.add_argument("--sigma", type=float, default=0.0, help="Gaussian noise, in bit flips")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--format", choices=["cpa", "pwm"], default="cpa")
+    ap.add_argument("--select", help="keep only instructions whose disassembly matches this regex")
     a = ap.parse_args()
+    if a.format == "pwm":
+        return main_pwm(a)
 
     key, pts, cts, skip = None, [], [], 0
     for line in open(a.simout):
@@ -117,6 +132,45 @@ def main():
             f.write(p + c + r.astype("<f4").tobytes())
     print(f"{a.out}: {len(rows)} windows x {x.shape[1]} instructions ({a.model} model, sigma {a.sigma}); "
           f"{DROPPED[0]} repeated trace lines dropped")
+    return 0
+
+
+def main_pwm(a):
+    passes, secret, us, skip = 1, None, [], 0
+    for line in open(a.simout):
+        f = line.split()
+        if f[:1] == ["PASSES"]:
+            passes = int(f[1])
+        elif f[:1] == ["SKIP"]:
+            skip = int(f[1])
+        elif f[:1] == ["SECRET"]:
+            secret = np.frombuffer(bytes.fromhex(f[1]), dtype="<i2").astype(np.int64) % 3329
+        elif f[:1] == ["U"]:
+            us.append(np.frombuffer(bytes.fromhex(f[1]), dtype="<i2").astype(np.int64) % 3329)
+    if secret is None:
+        sys.exit(f"{a.simout}: no SECRET line")
+    insns = []
+    rows = [samples(v, a.model) for v in windows(a.trace, insns)][skip:]
+    if len(rows) != len(us):
+        sys.exit(f"{len(rows)} windows in the trace but {len(us)} inputs in {a.simout}")
+    lengths = sorted({len(r) for r in rows})
+    if len(lengths) != 1:
+        sys.exit(f"window lengths differ (data-dependent control flow): {lengths[:10]}")
+    x = np.array(rows, dtype=np.float32)
+    if a.select:
+        keep = [i for i, d in enumerate(insns) if re.search(a.select, d)]
+        if not keep:
+            sys.exit(f"no instruction matches {a.select!r}")
+        x = x[:, keep]
+    if a.sigma > 0:
+        x += np.random.default_rng(a.seed).normal(0, a.sigma, x.shape).astype(np.float32)
+    with open(a.out, "wb") as f:
+        f.write(b"PWM1" + struct.pack("<III", len(rows), x.shape[1], passes))
+        f.write(secret.astype("<u2").tobytes())
+        for u, r in zip(us, x):
+            f.write(u.astype("<u2").tobytes() + r.astype("<f4").tobytes())
+    print(f"{a.out}: {len(rows)} windows x {x.shape[1]} samples ({a.model} model, sigma {a.sigma}"
+          f"{', select ' + a.select if a.select else ''}); {DROPPED[0]} repeated trace lines dropped")
     return 0
 
 

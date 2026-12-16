@@ -123,6 +123,26 @@ The same attack runs on all four AES builds of `sw/sca/aes_sw.c` (`results/sca_g
 
 Zkne needs more traces because each result is a 64-bit word: the seven other bytes of the word act as noise. Its last-round output, `ct ^ k10`, still passes through a register before the final key XOR. The block unit's program holds only the plaintext and the ciphertext. Zkne stores its ciphertext the same way, so it is the positive control for the unit's "fail". The unit moves the leak rather than removing it: the unit's own switching is the RTL core's. Behind `aes_basic` the key falls in 881 traces; behind `aes_mask` it survives 200,000 (`results/cpa_aes.md`), at 14x the latency (`results/aes_ise_gem5.md`).
 
+### ML-KEM: CPA on decapsulation
+Decapsulation multiplies the secret key s_hat by the ciphertext's u_hat, coefficient pair by coefficient pair, and the attacker chooses or knows u_hat. `make cpa_pwm_traces` / `make cpa_pwm` attack the pointwise multiplication unit (`designs/pwm.v`) with the same per-cycle Hamming-distance traces as AES. `make sca_kem_gem5` attacks the software on gem5 (`sw/sca/kem_pwm.c`). Masked builds split s_hat into two arithmetic shares mod q, fresh per trace, and multiply each in its own pass; the fixed-mask build uses the same shares on every trace and is the positive control. Results for one polynomial (256 coefficients, `results/cpa_mlkem.md`):
+
+| target | traces | coefficients recovered | traces to recover all |
+|---|---|---|---|
+| RTL unit, sigma 0 | 5,000 | 256 | 1,600 |
+| RTL unit, sigma 16 | 20,000 | 256 | 3,200 |
+| RTL unit, fixed mask | 5,000 | 256 | 3,200 |
+| RTL unit, masked | 20,000 | **0** | - |
+| reference `basemul()` on gem5 | 1,500 | 256 | 1,500 |
+| `pw.mul` on gem5 | 1,000 | 256 | 250 |
+| `pw.mul`, fixed mask, on gem5 | 1,000 | 256 | 250 |
+| `pw.mul`, masked, on gem5 | 1,000 | **0** | - |
+
+A fixed-vs-random-secret t-test (`scripts/tvla_pwm.py`) agrees: max |t| 69 unmasked, 2.5 masked at 20,000 + 20,000 traces.
+
+- **The instruction does not hide the key, unlike the AES block unit.** `pw.mul`'s results go to ordinary registers and memory, and they are a known function of one secret pair, so 250 traces suffice: fewer than for the reference code, whose leakage is spread over many small instructions. The AES unit kept its state inside; a pointwise unit cannot, because its outputs feed the inverse NTT.
+- **Masking works at both levels and costs one extra pass.** The unit is linear in s_hat, so masking needs no new hardware: twice the `pw.mul` operations and one polynomial addition.
+- **The RTL attack must follow the pipeline.** Hamming distances depend on the previous operation's values, so the attack recovers operations in issue order and models each against the last. A single wrong coefficient breaks the chain. Zero coefficients make every product constant and need special handling: one in the first fixed mask made the control fail at 128 / 256 until the attack always tried 0.
+
 What this does not show:
 - Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
 - Glitches. Verilator evaluates settled values, but FPGA logic glitches can combine masked values. A noiseless simulation also cannot measure the benefit of hiding, which works by adding noise.
@@ -233,6 +253,8 @@ make dfa_gem5   # The same attack on faulted Zkne software and the AES block uni
 make sca_rsa_traces # Simulated power traces of the RSA cores (Verilator)
 make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
 make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software AES)
+make cpa_pwm_traces / make cpa_pwm # ML-KEM: CPA on the pointwise multiplication unit (+ t-test)
+make sca_kem_gem5 # ML-KEM: the same attack on reference and pw.mul software on gem5
 make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts

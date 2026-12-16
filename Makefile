@@ -33,7 +33,7 @@ SYNTH_RSA_TARGETS = synth_rsa_basic synth_rsa_ladder synth_rsa_blind
 GEM5_BIN ?= ./gem5/build/X86/gem5.opt
 GEM5_CFG = configs/fpga_config.py
 
-.PHONY: tvla cpa cpa_traces dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
+.PHONY: tvla cpa cpa_traces cpa_pwm cpa_pwm_traces kem_pw_rv64 sca_kem_gem5 dfa dfa_faults sca_rsa sca_rsa_traces sca_gem5 aes_sw_rv64 aes_ise_gem5 dfa_gem5 pqc pqc_vectors pqc_rv64 pqc_gem5 pqc_ise_gem5 gem5_patch all aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak keccak_vectors aes_vectors rsa_vectors ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa ntt_zetas example test sim clean synth synth_report $(SYNTH_TARGETS) $(SYNTH_RSA_TARGETS)
 
 all: aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa ntt_poly_mlkem ntt_poly_mldsa ntt_poly2_mlkem ntt_poly2_mldsa ntt_poly4_mlkem ntt_poly4_mldsa pwm_mlkem pwm_mldsa example
 
@@ -199,6 +199,55 @@ cpa:
 	python3 -I scripts/cpa_report.py build/cpa/results.jsonl > results/cpa_aes.md; \
 	if [ -n "$$failed" ]; then echo "CPA FAILED:$$failed"; exit 1; fi; \
 	echo "CPA: every variant matched its expected result -> results/cpa_aes.md"
+
+# ML-KEM decapsulation CPA on the pointwise unit (beads fpga-3qk.5): record simulated traces of
+# designs/pwm.v multiplying s_hat by u_hat (`make cpa_pwm_traces`, Verilator image), then attack
+# (`make cpa_pwm`, native numpy) -> results/cpa_mlkem.md.
+# name:define:traces:sigma:expected
+CPA_PWM_VARIANTS = plain:CPA_PWM_PLAIN:5000:0:recover plain:CPA_PWM_PLAIN:20000:16:recover \
+	mask_fixed:CPA_PWM_MASK_FIXED:5000:0:recover mask:CPA_PWM_MASK:20000:0:fail
+cpa_pwm_traces:
+	@mkdir -p build/cpa_pwm; \
+	for v in $(CPA_PWM_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); b=$$1; def=$$2; n=$$3; sg=$$4; \
+		[ -x obj_dir_cpa_pwm_$$b/Vcpa ] || $(VERILATOR) $(VFLAGS) --public-flat-rw -Wno-UNOPTFLAT --top-module pwm \
+			--Mdir obj_dir_cpa_pwm_$$b -GQ=3329 -GW=12 -GRB=16 -GKEM=1 -CFLAGS -D$$def -o Vcpa \
+			./designs/pwm.v ./designs/pwm_zetas.v ./testbenches/cpa_pwm.cpp > /dev/null || exit 1; \
+		./obj_dir_cpa_pwm_$$b/Vcpa build/cpa_pwm/$${b}_s$$sg.pwm $$n $$sg || exit 1; \
+	done; \
+	./obj_dir_cpa_pwm_plain/Vcpa build/cpa_pwm/plain_rs.pwm 5000 0 0x5810 random-secret && \
+	./obj_dir_cpa_pwm_mask/Vcpa build/cpa_pwm/mask_rs.pwm 20000 0 0x5810 random-secret
+# The first variant starts a fresh results file (--json-new), the others append
+cpa_pwm:
+	@failed=""; new=--json-new; \
+	for v in $(CPA_PWM_VARIANTS); do \
+		set -- $$(echo $$v | tr : ' '); b=$$1; n=$$3; sg=$$4; exp=$$5; \
+		[ -f build/cpa_pwm/$${b}_s$$sg.pwm ] || { echo "build/cpa_pwm/$${b}_s$$sg.pwm missing: run make cpa_pwm_traces first"; exit 1; }; \
+		python3 -I scripts/cpa_mlkem.py build/cpa_pwm/$${b}_s$$sg.pwm --name $$b --sigma $$sg --expect $$exp \
+			--json build/cpa_pwm/results.jsonl $$new > build/cpa_pwm/$${b}_s$$sg.log || failed="$$failed $$b/$$sg"; \
+		new=; tail -2 build/cpa_pwm/$${b}_s$$sg.log; \
+	done; \
+	python3 -I scripts/tvla_pwm.py build/cpa_pwm/plain_s0.pwm build/cpa_pwm/plain_rs.pwm --name plain --expect leak \
+		--json build/cpa_pwm/results.jsonl || failed="$$failed tvla/plain"; \
+	python3 -I scripts/tvla_pwm.py build/cpa_pwm/mask_s0.pwm build/cpa_pwm/mask_rs.pwm --name mask --expect pass \
+		--json build/cpa_pwm/results.jsonl || failed="$$failed tvla/mask"; \
+	python3 -I scripts/cpa_mlkem.py --report build/cpa_pwm/results.jsonl $$(ls build/sca/kem_results.jsonl 2>/dev/null) > results/cpa_mlkem.md; \
+	if [ -n "$$failed" ]; then echo "CPA FAILED:$$failed"; exit 1; fi; \
+	echo "CPA: every variant matched its expected result -> results/cpa_mlkem.md"
+
+# The same attack on software on gem5 (beads fpga-3qk.5): the reference basemul(), pw.mul, and
+# pw.mul on masked shares (sw/sca/kem_pwm.c). Adds its rows to results/cpa_mlkem.md.
+KEM_PW_VARIANTS = ref:-Ithird_party/kyber/ref~third_party/kyber/ref/ntt.c~third_party/kyber/ref/reduce.c \
+	ise:-DKEM_PW_ISE_ANY mask:-DKEM_PW_ISE_ANY~-DKEM_PW_MASK mask_fixed:-DKEM_PW_ISE_ANY~-DKEM_PW_MASK~-DKEM_PW_MASK_FIXED
+kem_pw_rv64:
+	@mkdir -p build/sca
+	$(RISCV_DOCKER) -c 'for v in $(KEM_PW_VARIANTS); do n=$${v%%:*}; d=$${v#*:}; d=$${d//\~/ }; \
+		$$CC -O2 -fno-tree-loop-distribute-patterns -Wall -Wextra -static -o build/sca/kem_pw_$$n sw/sca/kem_pwm.c $$d || exit 1; done'
+build/sca/cpa_pair: scripts/cpa_pair.c
+	@mkdir -p build/sca
+	$(CC) -O3 -march=native -fopenmp -Wall -o $@ $< -lm
+sca_kem_gem5: kem_pw_rv64 build/sca/cpa_pair
+	GEM5="$(GEM5_RISCV)" bash scripts/run_sca_kem_gem5.sh
 
 # Differential fault analysis of the AES variants (beads fpga-3qk.3): inject faults
 # (`make dfa_faults`, Verilator image), then attack (`make dfa`, native Python + cryptography).
@@ -402,4 +451,4 @@ sim: all
 	$(GEM5_BIN) $(GEM5_CFG) ./$(RSA_BLIND_DIR)/Vrsa_blind
 
 clean:
-	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa obj_dir_pwm_mlkem obj_dir_pwm_mldsa $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa
+	rm -rf build/synth obj_dir obj_dir_mask obj_dir_hiding obj_dir_fault obj_dir_ladder obj_dir_blind $(RSA_BASIC_DIR) $(EXAMPLE_DIR) $(KECCAK_DIR) $(NTT_MLKEM_DIR) $(NTT_MLDSA_DIR) $(NTT_POLY_MLKEM_DIR) $(NTT_POLY_MLDSA_DIR) obj_dir_ntt_poly2_mlkem obj_dir_ntt_poly2_mldsa obj_dir_ntt_poly4_mlkem obj_dir_ntt_poly4_mldsa obj_dir_pwm_mlkem obj_dir_pwm_mldsa obj_dir_cpa_pwm_plain obj_dir_cpa_pwm_mask obj_dir_cpa_pwm_mask_fixed build/cpa_pwm $(TVLA_DIRS) $(CPA_DIRS) build/cpa $(DFA_DIRS) build/dfa $(SCA_RSA_DIRS) build/sca_rsa

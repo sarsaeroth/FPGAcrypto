@@ -86,6 +86,7 @@ make aes_ise_gem5 # AES: byte / T-table software, Zkne, AES block unit per RTL c
 make kyberslash_gem5  # KyberSlash timing attack on pre-fix / fixed ML-KEM, early-out divider -> results/kyberslash.md
 make mldsa_fault_gem5 # ML-DSA fault on the challenge hash (Keccak unit vs keccak_dup) -> results/mldsa_fault.md
 make mmio_gem5   # the units as a memory-mapped device vs custom instructions -> results/mmio_gem5.md
+make notebook    # execute analysis/fpgacrypto.ipynb (the write-up) in place; FPGACRYPTO_RERUN=1 reruns everything
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} pwm_mlkem pwm_mldsa keccak_dup example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)
@@ -193,6 +194,9 @@ make clean
   ignored the PMA's uncacheable ranges, so the patch adds a PMA check to the SE translation path in `tlb.cc`; the
   device page is mapped into the process with `Process.map(..., cacheable=False)` after `Simulator._instantiate()`.
   Status polling needs `fence o,i` between the command store and the status load.
+- Notebook (`fpga-3qk.9`): `analysis/fpgacrypto.ipynb` is committed with outputs. Change it by editing cells, not the
+  JSON; every number in it is read from `results/` or `build/` (never typed in), and its `make()` helper runs
+  Verilator-image targets (`tvla`, the `*_traces` recorders, `make test`) through Docker, since Verilator is not native.
 - gem5 leakage (`scripts/gem5_leakage.py`): needs `--debug-flags=ExecEnable,ExecUser,ExecResult,ExecSymbol`
   (without ExecUser gem5 traces nothing in SE mode). Bracket each operation with `sca_begin()`/`sca_end()`
   (`sw/sca/sca_markers.h`); windows must have equal instruction counts. Build with

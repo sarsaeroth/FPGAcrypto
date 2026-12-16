@@ -1,6 +1,9 @@
 # FPGAcrypto
 FPGAcrypto is a collection of scripts for testing secure computation of cryptographic algorithms on FPGA accelerators by writing Verilog designs, verifying them in Verilator, measuring simulated side-channel leakage, and synthesizing them for an FPGA with open-source tools. This repository was created as part of a term project for CPRE 5810, Computer Hardware Architecture, at Iowa State University.
 
+## Write-up
+`analysis/fpgacrypto.ipynb` is the project's write-up: custom instructions against FPGA accelerators, and each attack against the naive and the protected implementations, with plots. It runs the project's `make` targets as subprocesses. Long runs are skipped when their results exist (`FPGACRYPTO_RERUN=1` forces them); the short gem5 runs are executed every time. Run it with `make notebook` (needs `pip install nbformat nbconvert ipykernel matplotlib numpy`, Docker for Verilator and gem5, and gem5 built with the patch). The committed copy includes its outputs.
+
 ## Designs
 This subdirectory features a collection of Verilog scripts corresponding to various cryptographic design implementations, as well as a basic example script at `example.v`. These scripts are converted to C++ by Verilator.
 
@@ -324,6 +327,7 @@ make kyberslash_gem5 # ML-KEM: KyberSlash timing attack (pre-fix vs fixed refere
 make mldsa_fault_gem5 # ML-DSA: fault on the challenge hash (Keccak unit vs keccak_dup)
 make mmio_gem5   # the same units as a memory-mapped device vs custom instructions on gem5
 make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
+make notebook   # execute analysis/fpgacrypto.ipynb in place (runs the above as needed)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```

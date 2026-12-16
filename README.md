@@ -164,6 +164,22 @@ What the per-call costs show:
 
 The model has limits. The units' state lives outside the register file, which is correct only on a CPU that executes in order at commit, so `configs/riscv_se.py` allows the extension only with MinorCPU. Clock-domain crossing for the ECP5-clock model is not charged.
 
+### Calibration: AES instructions
+To check the method on a case with a published answer, `make aes_ise_gem5` times one AES-128 block on the same MinorCPU, four ways (`results/aes_ise_gem5.md`):
+- byte-oriented software;
+- T-table software, the usual baseline;
+- RISC-V's standard scalar AES extension (Zkne, the round-level counterpart of AES-NI, already in gem5);
+- a block-level AES unit as custom instructions (`aes.wr` / `aes.enc` / `aes.rd`) behind each RTL core.
+
+| implementation | cycles per block | vs T-table |
+|---|---|---|
+| T-table software | 769 | 1.0x |
+| Zkne | 71 | **10.8x** |
+| block unit, `aes_basic`, CPU clock / ECP5 clock | 20 / 138 | 38.5x / 5.6x |
+| block unit, `aes_mask`, CPU clock / ECP5 clock | 285 / 3,377 | 2.7x / 0.2x |
+
+Marshall et al. (["The design of scalar AES Instruction Set Extensions for RISC-V"](https://tches.iacr.org/index.php/TCHES/article/view/8729), TCHES 2021) report about 10x for the 64-bit ISE over T-table software, which gem5 reproduces. The masked unit's cost is its 256-cycle table recomputation on every block: at the FPGA clock that makes it slower than software.
+
 ## Timing method
 Hardware timing and system timing are measured separately and never mixed:
 
@@ -188,6 +204,7 @@ make dfa        # Differential fault analysis key recovery on the results (Pytho
 make sca_rsa_traces # Simulated power traces of the RSA cores (Verilator)
 make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
 make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software AES)
+make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
 make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```
@@ -198,8 +215,10 @@ gem5 is a submodule (github.com/gem5/gem5, v26.0.0.0). Fetch it, then build it, 
 
 ```bash
 git submodule update --init --depth 1 gem5
-docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5 \
-    ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j$(nproc) --ignore-style
+# Each compile job needs 1-2 GB: cap the container and pick -j to fit the free memory
+# (one generated file needs over 4 GB to compile; the gold linker keeps the link under 7 GB)
+docker run --rm --memory 7g --memory-swap 7g --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5 \
+    ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j3 --ignore-style --linker=gold
 ```
 
 You can also run designs manually with `./obj_dir/Vaes_basic`. Running one under gem5 (`./gem5/build/X86/gem5.opt configs/fpga_config.py ./obj_dir/Vaes_basic`) only times the simulator, and its `--cpu-clock` is the simulated x86 CPU's clock, not an FPGA frequency.

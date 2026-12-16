@@ -1,8 +1,8 @@
 diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
-index 5252e9d..8276217 100644
+index 5252e9d..f358238 100644
 --- a/src/arch/riscv/isa/decoder.isa
 +++ b/src/arch/riscv/isa/decoder.isa
-@@ -1333,6 +1333,106 @@ decode QUADRANT default Unknown::unknown() {
+@@ -1333,6 +1333,129 @@ decode QUADRANT default Unknown::unknown() {
              }
          }
  
@@ -61,6 +61,29 @@ index 5252e9d..8276217 100644
 +                                "ntt.bf operand not in [0, q)", machInst);
 +                        Rd = r;
 +                    }}, PqcNttOp);
++                }
++            }
++            // AES-128 block unit (beads fpga-mu9)
++            //   aes.wr rs1, rs2: input half rs1 (0 key lo, 1 key hi, 2 pt lo, 3 pt hi) = rs2
++            //   aes.enc:         encrypt
++            //   aes.rd rd, rs1:  rd = ciphertext half rs1 (0 lo, 1 hi)
++            0x3: decode FUNCT7 {
++                format ROp {
++                    0x0: aes_wr({{
++                        if (Rs1 >= 4)
++                            return std::make_shared<IllegalInstFault>(
++                                "aes.wr index >= 4", machInst);
++                        pqc_ise::aesIn[Rs1] = Rs2;
++                    }}, AesUnitIoOp);
++                    0x1: aes_enc({{
++                        pqc_ise::aesEncrypt();
++                    }}, AesUnitOp);
++                    0x2: aes_rd({{
++                        if (Rs1 >= 2)
++                            return std::make_shared<IllegalInstFault>(
++                                "aes.rd index >= 2", machInst);
++                        Rd = pqc_ise::aesOut[Rs1];
++                    }}, AesUnitIoOp);
 +                }
 +            }
 +            // Polynomial NTT unit (beads fpga-6n1.3). funct7 = op << 2 | dsa << 1 | inverse
@@ -123,10 +146,10 @@ index b4be0e4..feefeb3 100644
  #include <string>
 diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
 new file mode 100644
-index 0000000..ffab858
+index 0000000..4c31125
 --- /dev/null
 +++ b/src/arch/riscv/pqc_ise.hh
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,254 @@
 +/*
 + * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
 + * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
@@ -291,6 +314,89 @@ index 0000000..ffab858
 +    }
 +}
 +
++// AES-128 block unit (beads fpga-mu9): the AES cores (designs/aes_*.v) as one custom
++// instruction. Key and plaintext are written in 64-bit halves (little-endian: byte 0 of the
++// FIPS block in bits 7:0 of half 0), aes.enc encrypts, the ciphertext is read in halves. The
++// state lives here, outside the register file, as the RTL's does.
++inline uint64_t aesIn[4];   // key lo, key hi, plaintext lo, plaintext hi
++inline uint64_t aesOut[2];  // ciphertext lo, hi
++
++inline uint8_t
++aesXtime(uint8_t x)
++{
++    return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b));
++}
++
++inline uint8_t
++aesSbox(uint8_t x)
++{
++    // Multiplicative inverse in GF(2^8) (x^254), then the affine map
++    uint8_t inv = 1, b = x;
++    for (int e = 254; e; e >>= 1) {
++        if (e & 1) {
++            uint8_t p = 0, a = inv, c = b;
++            for (int i = 0; i < 8; i++) {
++                if (c & 1) p ^= a;
++                a = aesXtime(a);
++                c >>= 1;
++            }
++            inv = p;
++        }
++        uint8_t p = 0, a = b, c = b;
++        for (int i = 0; i < 8; i++) {
++            if (c & 1) p ^= a;
++            a = aesXtime(a);
++            c >>= 1;
++        }
++        b = p;
++    }
++    if (x == 0) inv = 0;
++    uint8_t s = inv;
++    for (int r = 1; r <= 4; r++)
++        s ^= (uint8_t)((inv << r) | (inv >> (8 - r)));
++    return s ^ 0x63;
++}
++
++inline void
++aesEncrypt()
++{
++    uint8_t k[16], s[16], t[16];
++    for (int i = 0; i < 16; i++) {
++        k[i] = (uint8_t)(aesIn[i / 8] >> (8 * (i % 8)));
++        s[i] = (uint8_t)(aesIn[2 + i / 8] >> (8 * (i % 8))) ^ k[i];
++    }
++    static const uint8_t rcon[10] = {0x01, 0x02, 0x04, 0x08, 0x10,
++                                     0x20, 0x40, 0x80, 0x1b, 0x36};
++    for (int round = 1; round <= 10; round++) {
++        // Next round key
++        uint8_t w[4] = {aesSbox(k[13]), aesSbox(k[14]), aesSbox(k[15]),
++                        aesSbox(k[12])};
++        w[0] ^= rcon[round - 1];
++        for (int c = 0; c < 4; c++)
++            for (int r = 0; r < 4; r++)
++                k[4 * c + r] ^= c ? k[4 * (c - 1) + r] : w[r];
++        // SubBytes and ShiftRows (state byte r + 4c)
++        for (int r = 0; r < 4; r++)
++            for (int c = 0; c < 4; c++)
++                t[r + 4 * c] = aesSbox(s[r + 4 * ((c + r) & 3)]);
++        if (round < 10) {
++            for (int c = 0; c < 4; c++) {
++                uint8_t *a = t + 4 * c;
++                uint8_t all = a[0] ^ a[1] ^ a[2] ^ a[3], a0 = a[0];
++                a[0] ^= all ^ aesXtime(a[0] ^ a[1]);
++                a[1] ^= all ^ aesXtime(a[1] ^ a[2]);
++                a[2] ^= all ^ aesXtime(a[2] ^ a[3]);
++                a[3] ^= all ^ aesXtime(a[3] ^ a0);
++            }
++        }
++        for (int i = 0; i < 16; i++)
++            s[i] = t[i] ^ k[i];
++    }
++    aesOut[0] = aesOut[1] = 0;
++    for (int i = 0; i < 16; i++)
++        aesOut[i / 8] |= (uint64_t)s[i] << (8 * (i % 8));
++}
++
 +} // namespace pqc_ise
 +
 +} // namespace RiscvISA
@@ -299,10 +405,10 @@ index 0000000..ffab858
 +
 +#endif // __ARCH_RISCV_PQC_ISE_HH__
 diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
-index 704b3b3..8ac7e1b 100644
+index 704b3b3..3ea3d7a 100644
 --- a/src/cpu/FuncUnit.py
 +++ b/src/cpu/FuncUnit.py
-@@ -95,6 +95,11 @@ class OpClass(Enum):
+@@ -95,6 +95,13 @@ class OpClass(Enum):
          "SimdSm3",
          "SimdSm4e",
          "SimdCrc",
@@ -311,14 +417,16 @@ index 704b3b3..8ac7e1b 100644
 +        "PqcNtt",
 +        "PqcNttPoly",
 +        "PqcNttPolyIo",
++        "AesUnit",
++        "AesUnitIo",
          "SimdPredAlu",
          "SimdDotProd",
          "Matrix",
 diff --git a/src/cpu/op_class.hh b/src/cpu/op_class.hh
-index 0613e55..96f517c 100644
+index 0613e55..2f6aee1 100644
 --- a/src/cpu/op_class.hh
 +++ b/src/cpu/op_class.hh
-@@ -105,6 +105,11 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
+@@ -105,6 +105,13 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
  static const OpClass SimdSm3Op = enums::SimdSm3;
  static const OpClass SimdSm4eOp = enums::SimdSm4e;
  static const OpClass SimdCrcOp = enums::SimdCrc;
@@ -327,6 +435,8 @@ index 0613e55..96f517c 100644
 +static const OpClass PqcNttOp = enums::PqcNtt;
 +static const OpClass PqcNttPolyOp = enums::PqcNttPoly;
 +static const OpClass PqcNttPolyIoOp = enums::PqcNttPolyIo;
++static const OpClass AesUnitOp = enums::AesUnit;
++static const OpClass AesUnitIoOp = enums::AesUnitIo;
  static const OpClass SimdPredAluOp = enums::SimdPredAlu;
  static const OpClass MatrixOp = enums::Matrix;
  static const OpClass MatrixMovOp = enums::MatrixMov;

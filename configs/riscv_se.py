@@ -15,7 +15,8 @@ beads fpga-q3u) on gem5 patched with patches/gem5-pqc-ise.patch. The Keccak and 
 become MinorCPU functional units whose latency and issue interval come from
 results/hw_latency.json (make synth_report) under the chosen coupling model; --ise-set picks
 the NTT cores' modulus (mlkem or mldsa), --ise-lanes the polynomial unit's butterflies per
-cycle (1, 2 or 4: core ntt_poly_<set>, ntt_poly2_<set>, ntt_poly4_<set>). Moving a Keccak lane or an NTT coefficient pair
+cycle (1, 2 or 4: core ntt_poly_<set>, ntt_poly2_<set>, ntt_poly4_<set>), --ise-aes the AES
+core behind the AES block unit (aes.wr / aes.enc / aes.rd; beads fpga-mu9). Moving a Keccak lane or an NTT coefficient pair
 takes one cycle of the unit's clock. Only MinorCPU is allowed: the simple CPUs ignore
 functional-unit latency, and O3 would execute the Keccak unit's hidden-state instructions
 out of order.
@@ -43,6 +44,8 @@ parser.add_argument("--ise", choices=["none", "same", "own"], default="none")
 parser.add_argument("--ise-set", choices=["mlkem", "mldsa"], help="which modulus the NTT units are built for")
 parser.add_argument("--ise-lanes", type=int, choices=[1, 2, 4], default=1,
                     help="butterflies per cycle in the polynomial NTT unit (designs/ntt_poly.v LANES)")
+parser.add_argument("--ise-aes", default="aes_basic",
+                    help="RTL core behind the AES block unit (aes_basic, aes_mask, aes_hiding, aes_fault)")
 parser.add_argument("--hw-latency", default="results/hw_latency.json")
 parser.add_argument("binary")
 parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -52,7 +55,7 @@ if args.ise != "none":
     if args.cpu != "minor":
         parser.error("--ise needs --cpu minor")
     if not args.ise_set:
-        parser.error("--ise needs --ise-set")
+        args.ise_set = "mlkem"  # AES-only programs do not use the NTT units
 
 board = SimpleBoard(
     clk_freq=args.clock,
@@ -95,6 +98,8 @@ if args.ise != "none":
         ("PqcNtt", "ntt_" + args.ise_set, "op"),
         ("PqcNttPoly", poly, "op"),
         ("PqcNttPolyIo", poly, "io"),
+        ("AesUnit", args.ise_aes, "op"),
+        ("AesUnitIo", args.ise_aes, "io"),
     ):
         t = hw["units"][core][args.ise + "_clock"]
         lat, iss = (t["latency"], t["issue"]) if what == "op" else (t["io"], t["io"])

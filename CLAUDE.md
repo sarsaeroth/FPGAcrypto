@@ -38,16 +38,21 @@ timing. CPRE 5810 (Iowa State) term project.
   1 GHz, 32K L1s, 256K L2, DDR3).
 - `gem5/`: git submodule, github.com/gem5/gem5 at v26.0.0.0. Fetch it shallow
   (`git submodule update --init --depth 1 gem5`), then build in the gem5 Docker image:
-  `docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5
-  ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j10 --ignore-style`
-  (about an hour; X86 likewise for `make sim`). The binary links that image's libpython, so run it
+  `docker run --rm --memory 7g --memory-swap 7g --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5
+  -w /gem5 ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j3 --ignore-style
+  --linker=gold` (X86 likewise for `make sim`). Always cap the container's memory: an uncapped -j12
+  reached 9 GB and nearly exhausted this shared host (24 GB, other jobs running). Check `MemAvailable`
+  first and start only with at least the cap plus 4 GB free; scons resumes where a stopped build left
+  off. Most compile jobs take 1-2 GB, but `arch/riscv/generated/inst-constrs.cc` alone needs over 4 GB,
+  and the default bfd link over 7 GB (gold fits): if a job is killed, rerun with -j1. The binary links that image's libpython, so run it
   in the same image (`make pqc_gem5` does).
 - `third_party/kyber`, `third_party/dilithium`: pq-crystals reference ML-KEM / ML-DSA (submodules).
   `sw/pqc/` is the harness around them (ACVP checks, rdcycle timing, `-finstrument-functions` profiler).
   Do not edit the submodules; the harness replaces only `randombytes()`.
 - PQC instruction-set extension (`fpga-q3u`): `sw/pqc/ise.h` (custom-0 encodings: `kc.wr`/`kc.perm`/`kc.rd`
   for a Keccak unit with hidden 25-lane state, `ntt.bf` for one butterfly on canonical packed operands,
-  `np.wr`/`np.ntt`/`np.rd` for the polynomial NTT unit),
+  `np.wr`/`np.ntt`/`np.rd` for the polynomial NTT unit; `aes.wr`/`aes.enc`/`aes.rd`, funct3 3, for an AES
+  block unit, `sw/sca/aes_sw.c -DAES_UNIT`, core chosen by `riscv_se.py --ise-aes`),
   `ise_ntt_kem.c`/`ise_ntt_dsa.c`, `ise_keccak.h`. The build copies the reference `fips202.c`/`ntt.c` into
   `build/pqc/*/gen/` with the replaced functions renamed (sed, checked); it never edits the submodules.
   `<set>_ise` uses the polynomial unit, `<set>_ise_bf` the butterfly (`-DISE_NTT_BUTTERFLY`).
@@ -70,6 +75,7 @@ make dfa_faults # inject faults into aes_basic / aes_fault state registers (Veri
 make dfa        # Piret-Quisquater DFA on the released ciphertexts (native) -> results/dfa_aes.md
 make sca_rsa_traces / make sca_rsa  # SPA and ladder CPA on the RSA cores -> results/sca_rsa.md
 make sca_gem5   # software leakage traces from gem5's instruction trace + CPA -> results/sca_gem5.md
+make aes_ise_gem5 # AES: byte / T-table software, Zkne, AES block unit per RTL core -> results/aes_ise_gem5.md
 make <target>   # aes_basic aes_mask aes_hiding aes_fault rsa rsa_ladder rsa_blind keccak ntt_mlkem ntt_mldsa
                 #   ntt_poly_mlkem ntt_poly_mldsa ntt_poly{2,4}_{mlkem,mldsa} example
 make keccak_vectors  # regenerate testbenches/keccak_vectors.h (expected values from Python hashlib)

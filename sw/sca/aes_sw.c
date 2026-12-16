@@ -1,13 +1,25 @@
 // Software AES-128 for leakage traces on gem5 (beads fpga-3qk.1, fpga-mu9).
 //
-// The "naive" software baseline: byte-oriented, S-box table lookups, xtime MixColumns, round
-// keys expanded once per key. Encrypts `n` random plaintexts under one random key, each
+// Two implementations, chosen at compile time:
+//   default    the "naive" software baseline: byte-oriented, S-box table lookups, xtime
+//              MixColumns, round keys expanded once per key.
+//   AES_TTABLE the usual software baseline for AES ISE comparisons (OpenSSL's portable C,
+//              aes_core.c style): four 1 KiB tables Te0..Te3 combining SubBytes, ShiftRows and
+//              MixColumns, 32-bit columns; S-box table in the last round. Tables built at start.
+//   AES_ZKNE   the RISC-V scalar crypto extension (Zkne), the round-level ISE comparable to
+//              AES-NI: per round two aes64esm (aes64es in the last round) on the state held in
+//              two 64-bit registers. GCC 11 lacks Zkne, so the instructions are .insn encodings;
+//              gem5 implements them (one-cycle integer ALU ops).
+//   AES_UNIT   a block-level AES unit as custom instructions (custom-0 funct3 3, gem5 patch;
+//              beads fpga-mu9): the key is written once, then per block two aes.wr, aes.enc,
+//              two aes.rd. Its latency is the RTL core's (configs/riscv_se.py --ise-aes). Encrypts `n` random plaintexts under one random key, each
 // encryption bracketed by sca_begin()/sca_end() so scripts/gem5_leakage.py can cut one trace
 // window per encryption out of gem5's instruction trace. After the last one it prints
 //   KEY <hex>
 //   PT <hex> CT <hex>     (one line per encryption, in order)
 // so the analysis knows the inputs; the key is for scoring only. Printing happens after all
-// windows, outside them.
+// windows, outside them. Last line: "TIMING cycles=<median> instret=<median>" per encryption
+// (rdcycle / rdinstret around each one, minus the same measurement around the bare markers).
 //
 // Usage: aes_sw [n] [seed]
 #include <stdint.h>
@@ -36,7 +48,7 @@ static const uint8_t SBOX[256] = {
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 };
 
-static uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b)); }
+__attribute__((unused)) static uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b)); }
 
 static void expand_key(const uint8_t key[16], uint8_t rk[176]) {
     static const uint8_t rcon[10] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36};
@@ -54,6 +66,7 @@ static void expand_key(const uint8_t key[16], uint8_t rk[176]) {
     }
 }
 
+#if !defined(AES_ZKNE) && !defined(AES_TTABLE) && !defined(AES_UNIT)
 // State in FIPS byte order: s[r + 4c]
 static void encrypt(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
     uint8_t s[16], t[16];
@@ -75,6 +88,106 @@ static void encrypt(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]
     }
     for (int i = 0; i < 16; i++) out[i] = s[i];
 }
+#endif
+
+#ifdef AES_TTABLE
+static uint32_t Te[4][256];
+
+static void build_tables(void) {
+    for (int x = 0; x < 256; x++) {
+        uint8_t s = SBOX[x], s2 = xtime(s), s3 = s2 ^ s;
+        // Column contribution of byte x in row 0: (2s, s, s, 3s), packed big-endian
+        uint32_t w = (uint32_t)s2 << 24 | (uint32_t)s << 16 | (uint32_t)s << 8 | s3;
+        for (int r = 0; r < 4; r++) Te[r][x] = (w >> (8 * r)) | (w << (32 - 8 * r));
+    }
+}
+
+static uint32_t load32be(const uint8_t *p) {
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static void encrypt_ttable(const uint32_t rk[44], const uint8_t in[16], uint8_t out[16]) {
+    uint32_t s0 = load32be(in) ^ rk[0], s1 = load32be(in + 4) ^ rk[1];
+    uint32_t s2 = load32be(in + 8) ^ rk[2], s3 = load32be(in + 12) ^ rk[3], t0, t1, t2, t3;
+    for (int r = 1; r < 10; r++) {
+        t0 = Te[0][s0 >> 24] ^ Te[1][(s1 >> 16) & 0xff] ^ Te[2][(s2 >> 8) & 0xff] ^ Te[3][s3 & 0xff] ^ rk[4 * r];
+        t1 = Te[0][s1 >> 24] ^ Te[1][(s2 >> 16) & 0xff] ^ Te[2][(s3 >> 8) & 0xff] ^ Te[3][s0 & 0xff] ^ rk[4 * r + 1];
+        t2 = Te[0][s2 >> 24] ^ Te[1][(s3 >> 16) & 0xff] ^ Te[2][(s0 >> 8) & 0xff] ^ Te[3][s1 & 0xff] ^ rk[4 * r + 2];
+        t3 = Te[0][s3 >> 24] ^ Te[1][(s0 >> 16) & 0xff] ^ Te[2][(s1 >> 8) & 0xff] ^ Te[3][s2 & 0xff] ^ rk[4 * r + 3];
+        s0 = t0, s1 = t1, s2 = t2, s3 = t3;
+    }
+    uint32_t c[4] = {s0, s1, s2, s3};
+    for (int j = 0; j < 4; j++) {
+        uint32_t w = (uint32_t)SBOX[c[j] >> 24] << 24 | (uint32_t)SBOX[(c[(j + 1) & 3] >> 16) & 0xff] << 16 |
+                     (uint32_t)SBOX[(c[(j + 2) & 3] >> 8) & 0xff] << 8 | SBOX[c[(j + 3) & 3] & 0xff];
+        w ^= rk[40 + j];
+        out[4 * j] = (uint8_t)(w >> 24);
+        out[4 * j + 1] = (uint8_t)(w >> 16);
+        out[4 * j + 2] = (uint8_t)(w >> 8);
+        out[4 * j + 3] = (uint8_t)w;
+    }
+}
+#endif
+
+#ifdef AES_UNIT
+#define AES_WR(i, v) __asm__ volatile(".insn r CUSTOM_0, 3, 0, x0, %0, %1" ::"r"((uint64_t)(i)), "r"(v))
+#define AES_ENC() __asm__ volatile(".insn r CUSTOM_0, 3, 1, x0, x0, x0" ::: "memory")
+#define AES_RD(rd, i) __asm__ volatile(".insn r CUSTOM_0, 3, 2, %0, %1, x0" : "=r"(rd) : "r"((uint64_t)(i)))
+
+static void encrypt_unit(const uint8_t in[16], uint8_t out[16]) {
+    uint64_t lo, hi;
+    AES_WR(2, *(const uint64_t *)(const void *)in);
+    AES_WR(3, *(const uint64_t *)(const void *)(in + 8));
+    AES_ENC();
+    AES_RD(lo, 0);
+    AES_RD(hi, 1);
+    *(uint64_t *)(void *)out = lo;
+    *(uint64_t *)(void *)(out + 8) = hi;
+}
+#endif
+
+#ifdef AES_ZKNE
+// aes64esm rd, rs1, rs2: ShiftRows, SubBytes, MixColumns of the state (rs1 = columns 0-1,
+// rs2 = columns 2-3, little-endian bytes); the low half of the result. Swap rs1/rs2 for the
+// high half. aes64es: the same without MixColumns.
+#define AES64ESM(rd, a, b) __asm__ volatile(".insn r 0x33, 0, 0x1b, %0, %1, %2" : "=r"(rd) : "r"(a), "r"(b))
+#define AES64ES(rd, a, b) __asm__ volatile(".insn r 0x33, 0, 0x19, %0, %1, %2" : "=r"(rd) : "r"(a), "r"(b))
+
+static uint64_t load64(const uint8_t *p) {  // p is 8-byte aligned: one ld (RISC-V is little-endian)
+    return *(const uint64_t *)(const void *)p;
+}
+
+static void encrypt_zkne(const uint64_t rk[22], const uint8_t in[16], uint8_t out[16]) {
+    uint64_t s0 = load64(in) ^ rk[0], s1 = load64(in + 8) ^ rk[1], n0, n1;
+    for (int round = 1; round < 10; round++) {
+        AES64ESM(n0, s0, s1);
+        AES64ESM(n1, s1, s0);
+        s0 = n0 ^ rk[2 * round];
+        s1 = n1 ^ rk[2 * round + 1];
+    }
+    AES64ES(n0, s0, s1);
+    AES64ES(n1, s1, s0);
+    s0 = n0 ^ rk[20];
+    s1 = n1 ^ rk[21];
+    *(uint64_t *)(void *)out = s0;
+    *(uint64_t *)(void *)(out + 8) = s1;
+}
+#endif
+
+static inline uint64_t rdcycle(void) {
+    uint64_t v;
+    __asm__ volatile("rdcycle %0" : "=r"(v));
+    return v;
+}
+static inline uint64_t rdinstret(void) {
+    uint64_t v;
+    __asm__ volatile("rdinstret %0" : "=r"(v));
+    return v;
+}
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
 
 static uint64_t g_rng;
 static uint8_t rnd8(void) {  // xorshift64*
@@ -92,16 +205,60 @@ int main(int argc, char **argv) {
     int n = argc > 1 ? atoi(argv[1]) : 100;
     g_rng = argc > 2 ? strtoull(argv[2], NULL, 0) : 0x5ca5eedULL;
     if (!g_rng) g_rng = 1;
-    uint8_t key[16], rk[176];
+    uint8_t key[16];
+    static uint8_t rk[176] __attribute__((aligned(8)));
     for (int i = 0; i < 16; i++) key[i] = rnd8();
     expand_key(key, rk);
-    uint8_t *pt = malloc(16 * (size_t)n), *ct = malloc(16 * (size_t)n);
-    if (!pt || !ct) return 1;
+#ifdef AES_ZKNE
+    uint64_t rk64[22];
+    for (int i = 0; i < 22; i++) rk64[i] = load64(rk + 8 * i);
+#endif
+#ifdef AES_UNIT
+    {
+        uint64_t k0 = 0, k1 = 0;
+        for (int i = 7; i >= 0; i--) {
+            k0 = (k0 << 8) | key[i];
+            k1 = (k1 << 8) | key[8 + i];
+        }
+        AES_WR(0, k0);
+        AES_WR(1, k1);
+    }
+#endif
+#ifdef AES_TTABLE
+    uint32_t rk32[44];
+    build_tables();
+    for (int i = 0; i < 44; i++) rk32[i] = load32be(rk + 4 * i);
+#endif
+    uint8_t *pt = malloc(16 * (size_t)n), *ct = malloc(16 * (size_t)n);  // malloc: 16-byte aligned
+    uint64_t *cyc = malloc(8 * (size_t)n), *ins = malloc(8 * (size_t)n);
+    if (!pt || !ct || !cyc || !ins) return 1;
+    uint64_t c0, i0, base_c = ~0ULL, base_i = ~0ULL;
+    for (int t = 0; t < 16; t++) {  // overhead of the measurement and the bare markers
+        c0 = rdcycle();
+        i0 = rdinstret();
+        sca_begin();
+        sca_end();
+        uint64_t dc = rdcycle() - c0, di = rdinstret() - i0;
+        if (dc < base_c) base_c = dc;
+        if (di < base_i) base_i = di;
+    }
     for (int t = 0; t < n; t++) {
         for (int i = 0; i < 16; i++) pt[16 * t + i] = rnd8();
+        c0 = rdcycle();
+        i0 = rdinstret();
         sca_begin();
+#if defined(AES_ZKNE)
+        encrypt_zkne(rk64, pt + 16 * t, ct + 16 * t);
+#elif defined(AES_TTABLE)
+        encrypt_ttable(rk32, pt + 16 * t, ct + 16 * t);
+#elif defined(AES_UNIT)
+        encrypt_unit(pt + 16 * t, ct + 16 * t);
+#else
         encrypt(rk, pt + 16 * t, ct + 16 * t);
+#endif
         sca_end();
+        cyc[t] = rdcycle() - c0 - base_c;
+        ins[t] = rdinstret() - i0 - base_i;
     }
     printf("KEY ");
     hex(key, 16);
@@ -113,5 +270,8 @@ int main(int argc, char **argv) {
         hex(ct + 16 * t, 16);
         printf("\n");
     }
+    qsort(cyc, (size_t)n, 8, cmp_u64);
+    qsort(ins, (size_t)n, 8, cmp_u64);
+    printf("TIMING cycles=%llu instret=%llu\n", (unsigned long long)cyc[n / 2], (unsigned long long)ins[n / 2]);
     return 0;
 }

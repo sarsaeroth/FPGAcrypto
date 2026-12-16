@@ -1,22 +1,310 @@
 # FPGAcrypto
-FPGAcrypto is a collection of scripts for testing secure computation of cryptographic algorithms on FPGA accelerators by generating Verilog code which is converted to C++ and compiled to binary format using Verilator, and then benchmarked using gem5. This repository was created as part of a term project for CPRE 5810, Computer Hardware Architecture, at Iowa State University.
+FPGAcrypto is a collection of scripts for testing secure computation of cryptographic algorithms on FPGA accelerators by writing Verilog designs, verifying them in Verilator, measuring simulated side-channel leakage, and synthesizing them for an FPGA with open-source tools. This repository was created as part of a term project for CPRE 5810, Computer Hardware Architecture, at Iowa State University.
+
+## Write-up
+`analysis/fpgacrypto.ipynb` is the project's write-up: custom instructions against FPGA accelerators, and each attack against the naive and the protected implementations, with plots. It runs the project's `make` targets as subprocesses. Long runs are skipped when their results exist (`FPGACRYPTO_RERUN=1` forces them); the short gem5 runs are executed every time. Run it with `make notebook` (needs `pip install nbformat nbconvert ipykernel matplotlib numpy`, Docker for Verilator and gem5, and gem5 built with the patch). The committed copy includes its outputs.
 
 ## Designs
 This subdirectory features a collection of Verilog scripts corresponding to various cryptographic design implementations, as well as a basic example script at `example.v`. These scripts are converted to C++ by Verilator.
 
 - `aes_basic.v` - Standard AES-128, serial architecture, one round per cycle
-- `aes_mask.v` - AES-128 with first-order Boolean masking (16 independent byte masks, register-barriered S-box) for DPA/CPA resistance
-- `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel) for CPA resistance
-- `aes_fault.v` - AES-128 with parity-based concurrent error detection for DFA resistance
+- `aes_mask.v` - AES-128 with first-order Boolean masking by masked S-box table recomputation: 16-bit `mask` input (m, m'), 256-cycle table build plus 20 cycles of rounds (276 cycles total); registers are zeroed between masked values to avoid Hamming-distance leakage; the table uses 16 block RAMs. The key schedule is not masked
+- `aes_hiding.v` - AES-128 with dual-path "faking" countermeasure (real + fake key datapaths run in parallel). The fake encryption (of the plaintext under a fresh random fake key) adds switching noise but does not remove the real datapath's leakage: a correlation attack still recovers the key with about 1.6x the traces (see Side-channel assessment)
+- `aes_fault.v` - AES-128 with fault detection by duplication: two independent lanes, and the ciphertext is released only if they agree. Lane B runs one cycle behind lane A, so a global clock glitch hits different rounds in the two lanes and is detected too (12 cycles). Not detected: faults on the inputs before capture, or two separate faults timed to hit the same round in both lanes
 - `rsa_basic.v` - 32-bit RSA, binary exponentiation (square-and-multiply)
-- `rsa_ladder.v` - RSA with Montgomery ladder for SPA resistance
-- `rsa_blind.v` - RSA with message blinding (Extended Euclidean Algorithm) for DPA resistance
+- `rsa_ladder.v` - RSA decryption c^d mod n with a Montgomery ladder for SPA resistance (33 cycles for any d)
+- `rsa_blind.v` - RSA decryption with base blinding (c * r^e, then ^d by Montgomery ladder, then * r^-1) for DPA resistance; raises `error` if gcd(r, n) != 1 or n = 0 (`rsa_basic` and `rsa_ladder` also raise `error` for n = 0)
+- `keccak.v` - Keccak-f[1600] permutation (FIPS 202), one round per cycle, constant 24-cycle latency; the hash core shared by ML-KEM, ML-DSA and SLH-DSA
+- `ntt_bf.v` - NTT butterfly (forward and inverse modes) with Barrett modular multiply, parameterized for ML-KEM (q=3329) and ML-DSA (q=8380417); 4-stage pipeline (4-cycle latency, one butterfly per cycle)
+- `pwm.v` - pointwise multiplication unit for the NTT domain: two ML-KEM base multiplications (root from a ROM) or two ML-DSA coefficient products per operation, with the reference code's Montgomery factor; pipelined, 9 / 5 cycles latency, one operation per cycle; checked against the pq-crystals reference `basemul()` / `montgomery_reduce()`
+- `ntt_poly.v` - polynomial-level NTT unit: holds a whole 256-coefficient polynomial in RAM banks and runs a complete forward or inverse NTT with 1, 2 or 4 copies of `ntt_bf` (`LANES`; ML-KEM 939 / 491 / 267 cycles, ML-DSA 1,073 / 561 / 305); checked against the pq-crystals reference code. `scripts/check_ntt_banks.py` proves the bank layout conflict-free
 
 ## Testbenches
-This subdirectory features a collection of testbenches which can be used for contextualizing the Verilog scripts, including an example at `example_tb.cpp`. These scripts are interpreted by Verilator at compile time. All AES variants are verified against the NIST FIPS-197 Appendix B test vector; all RSA variants are verified with n=3233, e=17, msg=65, expected cipher=2790.
+This subdirectory features a collection of testbenches which can be used for contextualizing the Verilog scripts, including an example at `example_tb.cpp`. These scripts are interpreted by Verilator at compile time. All AES variants are verified against the NIST FIPS-197 Appendix B test vector and 64 random vectors from OpenSSL (Python `cryptography`; `scripts/gen_aes_vectors.py`, `make aes_vectors`), with key and plaintext changed right after `start`; `rsa_basic` is verified with n=3233, e=17, msg=65, expected cipher=2790, and with the RSA vectors below in both directions; `rsa_ladder` and `rsa_blind` decrypt with the private exponent d (the operand their countermeasures protect), checked against 64 vectors over 8 toy keys from Python `pow()` (`scripts/gen_rsa_vectors.py`, `make rsa_vectors`), starting with n=3233, d=2753, c=2790 -> 65. The Keccak core is verified against raw permutation vectors and against SHA3-256/512 and SHAKE128/256 digests from Python `hashlib`, computed by driving the RTL permutation as a sponge (vectors generated by `scripts/gen_keccak_vectors.py`, `make keccak_vectors`). The NTT butterfly is checked for both moduli against 64-bit integer reference arithmetic on corner values, 500,000 random butterflies streamed one per cycle, and a stream with random gaps in `in_valid`.
 
-## Configs
-This subdirectory features a collection of various gem5 configuration scripts that can be used to simulate a workload on an appropriate FPGA mockup and obtain timing side-channel data.
+## Synthesis
+Designs can be synthesized for a Lattice ECP5 (LFE5U-85F, speed grade 6) with the open-source Yosys + nextpnr flow, out of context. This gives f_max and area, and hardware latency = cycles / f_max. That number is independent of any simulator overhead. Without a native install, the YoWASP builds work:
+
+```bash
+pip install yowasp-yosys yowasp-nextpnr-ecp5
+make -j7 synth YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ecp5
+make synth_report      # writes results/synth_ecp5.md
+```
+
+The RSA designs are not included: their single-cycle 64-bit `%` operators do not synthesize in reasonable time.
+
+## Side-channel assessment
+`make tvla` runs a simulated first-order leakage test (TVLA: fixed-vs-random Welch t-test, Goodwill et al. 2011) on every AES variant. Each cycle, the number of bits that changed in each internal signal (registers, nets and memories) is one sample point; this is a noiseless Hamming-distance power model. Traces use the FIPS-197 key, with either the fixed FIPS plaintext or a random one, and fresh random masks / fake keys for every trace (the designs have no RNG, so the harness supplies the randomness). A point leaks if |t| > 4.5 in both of two independent halves of the traces. Results with 20,000 traces:
+
+| design | sample points | leaking | expected |
+|---|---|---|---|
+| `aes_basic` | 828 | 422 | leak (positive control) |
+| `aes_mask`, fresh masks | 15,512 | 0 | clean |
+| `aes_mask`, same mask every trace | 15,512 | 247 | leak (positive control) |
+| `aes_hiding` | 1,620 | 422 | leak |
+| `aes_fault` | 2,327 | 885 | leak (not a side-channel countermeasure) |
+
+Removing the register zeroing from `aes_mask` makes its `state` register leak at |t| up to 150, so the test does detect Hamming-distance leakage between masked values.
+
+### Key recovery (CPA)
+TVLA shows that something leaks; it does not show an attack works. `make cpa_traces` (Verilator) records simulated power traces: per cycle, the total number of bits that changed in all of the core's internal signals, plus Gaussian noise of standard deviation sigma bit flips. Each trace encrypts a random plaintext under one secret key, with fresh masks and fake keys. `make cpa` then attacks them with three standard correlation attacks: last-round Hamming distance, first-round S-box-output Hamming distance, and single-bit DPA on the first-round S-box outputs. The key counts as recovered only if it encrypts recorded plaintexts to their ciphertexts under OpenSSL. Results (`results/cpa_aes.md`):
+
+| design | sigma | key recovered | traces to disclosure |
+|---|---|---|---|
+| `aes_basic` | 0 | yes | 881 |
+| `aes_basic` | 64 | yes | 2,688 |
+| `aes_hiding` | 0 | yes | 1,376 |
+| `aes_hiding` | 64 | yes | 2,688 |
+| `aes_fault` | 0 | yes | 1,376 |
+| `aes_mask`, same mask every trace (control) | 0 | yes | 12,815 |
+| `aes_mask`, fresh masks | 0 | **no**, at 200,000 traces | - |
+
+Each cycle already carries about 50 bit flips of algorithmic noise from the rest of the datapath. Traces to disclosure are checkpoints about 25% apart.
+
+- **Masking works** against these first-order attacks. The fixed-mask control is broken by the single-bit attack, so the masked design's result comes from the fresh masks, not from an attack model that does not fit the design.
+- **Hiding buys little.** The fake datapath adds switching that does not depend on the real key. That raises the noiseless trace count by about 1.6x, and with measurement noise it disappears within the checkpoint resolution.
+- **Fault detection is not a side-channel countermeasure.** `aes_fault` falls like `aes_basic`.
+
+### Key recovery by fault injection (DFA)
+`make dfa_faults` (Verilator) encrypts random plaintexts twice, once cleanly and once with a fault: a random nonzero byte XORed into a random byte of a state register, written between clock edges through Verilator's public signals. `make dfa` runs the Piret-Quisquater attack on round 9 against whatever the core releases. Success again means the recovered key encrypts the recorded plaintexts correctly under OpenSSL. Results with 32 faulted encryptions each (`results/dfa_aes.md`):
+
+| design | fault | faulty ciphertexts released | key recovered |
+|---|---|---|---|
+| `aes_basic` | one byte at the round-9 input (laser, EM) | 32 | yes, from 9 faults |
+| `aes_basic` | clock glitch | 32 | yes, from 9 faults |
+| `aes_fault` | one byte in one lane | 0 (all detected) | no |
+| `aes_fault` | clock glitch, both lanes in the same cycle | 0 (all detected) | no |
+| `aes_fault` | the same fault in each lane at its own round-9 input | 32 | **yes**, from 9 faults |
+
+The last row is the documented limit of duplication: two separate, precisely timed, identical faults defeat it.
+
+The same attack on the instruction side, on gem5 (`make dfa_gem5`, `results/dfa_gem5.md`). gem5 has no fault injector, so the patch adds a simulation-only `fault.arm` instruction. It is the attacker's laser, the counterpart of the testbench's `fault_inject` port, and not part of the ISE. It XORs a random byte into the state entering round 9: for Zkne, into the result of a round-8 `aes64esm`; for the block unit, into the unit's state. The unit's functional model follows its core, so behind `aes_fault` it computes two lanes and withholds the ciphertext if they differ. The software countermeasure for Zkne is the usual one: encrypt twice and compare (`-DAES_DUP`).
+
+| target | fault | faulty ciphertexts released | key recovered |
+|---|---|---|---|
+| Zkne software | one byte | 32 | yes, from 11 faults |
+| Zkne, encrypt twice and compare | one byte, one copy | 0 (all detected) | no |
+| Zkne, encrypt twice and compare | the same fault in both copies | 32 | **yes**, from 11 faults |
+| block unit, `aes_basic` | one byte | 32 | yes, from 11 faults |
+| block unit, `aes_fault` | one byte, one lane | 0 (all detected) | no |
+| block unit, `aes_fault` | the same fault in both lanes | 32 | **yes**, from 11 faults |
+
+Software redundancy has the same limit as hardware duplication, and it nearly doubles the cost of every block: 175 cycles instead of 94 for Zkne (`results/aes_ise_gem5.md`). The clock glitch has no instruction-level counterpart here: its detection in `aes_fault` depends on the RTL's lane timing, which the functional model does not have.
+
+### RSA: simple and correlation power analysis
+`make sca_rsa_traces` / `make sca_rsa` attack the private-key exponentiation of the toy RSA cores (n = 848925767, 29-bit d), with the same per-cycle Hamming-distance power model. Each trace decrypts a random ciphertext the attacker knows. Two attacks:
+- **SPA**: read the exponent bits off the averaged trace (the operation sequence depends only on d).
+- **CPA**: on the Montgomery ladder, recover d bit by bit from the most significant end, predicting both ladder registers and the combinational multiply/square nets for each guess.
+
+Results (`results/sca_rsa.md`):
+
+| design | sigma | SPA | CPA | traces to disclosure |
+|---|---|---|---|---|
+| `rsa_basic` (square-and-multiply) | 0 | d recovered | - | 4 (averaged) |
+| `rsa_basic` | 64 | d recovered | - | 512 (averaged) |
+| `rsa_ladder` | 0 | fails | d recovered | 24 |
+| `rsa_ladder` | 64 | fails | d recovered | 2,688 |
+| `rsa_blind` with r = 1 (control) | 0 | fails | d recovered | 24 |
+| `rsa_blind`, fresh r | 0 | fails | **fails** at 20,000 traces | - |
+
+- **The ladder stops SPA but not CPA.** Every step does the same operations, but the values it computes are predictable from the known ciphertext.
+- **Base blinding stops CPA.** The control with r = 1 falls like the ladder, so it is the blinding that protects.
+- **Timing gives nothing.** No core's latency depends on d's value; `rsa_basic`'s depends only on d's bit length. So this is power analysis, not a timing attack.
+- **Alignment favours the attacker.** `rsa_blind`'s exponentiation starts at an r-dependent cycle, and the harness hands the attacker perfect alignment anyway.
+
+### Software on gem5
+gem5 does not model power, so `make sca_gem5` derives leakage from its instruction trace: one sample per committed instruction, the Hamming weight of its result value (for a store, the stored value), in the style of instruction-level leakage simulators such as ELMO. `scripts/gem5_leakage.py` cuts one window per operation at marker functions (`sw/sca/sca_markers.h`). It writes the same trace format as the RTL harness, so `scripts/cpa_aes.py` attacks software and hardware with the same code. It also refuses traces whose windows differ in length, since data-dependent control flow is a timing leak in its own right.
+
+The same attack runs on all four AES builds of `sw/sca/aes_sw.c` (`results/sca_gem5.md`):
+
+| software on gem5 | traces to disclosure |
+|---|---|
+| byte-oriented | 10 |
+| T-table | 10 |
+| Zkne (`aes64esm` / `aes64es`) | 361 |
+| AES block unit (`aes.wr` / `aes.enc` / `aes.rd`) | not recovered at 2,000 |
+
+Zkne needs more traces because each result is a 64-bit word: the seven other bytes of the word act as noise. Its last-round output, `ct ^ k10`, still passes through a register before the final key XOR. The block unit's program holds only the plaintext and the ciphertext. Zkne stores its ciphertext the same way, so it is the positive control for the unit's "fail". The unit moves the leak rather than removing it: the unit's own switching is the RTL core's. Behind `aes_basic` the key falls in 881 traces; behind `aes_mask` it survives 200,000 (`results/cpa_aes.md`), at 14x the latency (`results/aes_ise_gem5.md`).
+
+### ML-KEM: CPA on decapsulation
+Decapsulation multiplies the secret key s_hat by the ciphertext's u_hat, coefficient pair by coefficient pair, and the attacker chooses or knows u_hat. `make cpa_pwm_traces` / `make cpa_pwm` attack the pointwise multiplication unit (`designs/pwm.v`) with the same per-cycle Hamming-distance traces as AES. `make sca_kem_gem5` attacks the software on gem5 (`sw/sca/kem_pwm.c`). Masked builds split s_hat into two arithmetic shares mod q, fresh per trace, and multiply each in its own pass; the fixed-mask build uses the same shares on every trace and is the positive control. Results for one polynomial (256 coefficients, `results/cpa_mlkem.md`):
+
+| target | traces | coefficients recovered | traces to recover all |
+|---|---|---|---|
+| RTL unit, sigma 0 | 5,000 | 256 | 1,600 |
+| RTL unit, sigma 16 | 20,000 | 256 | 3,200 |
+| RTL unit, fixed mask | 5,000 | 256 | 3,200 |
+| RTL unit, masked | 20,000 | **0** | - |
+| reference `basemul()` on gem5 | 1,500 | 256 | 1,500 |
+| `pw.mul` on gem5 | 1,000 | 256 | 250 |
+| `pw.mul`, fixed mask, on gem5 | 1,000 | 256 | 250 |
+| `pw.mul`, masked, on gem5 | 1,000 | **0** | - |
+
+A fixed-vs-random-secret t-test (`scripts/tvla_pwm.py`) agrees: max |t| 69 unmasked, 2.5 masked at 20,000 + 20,000 traces.
+
+- **The instruction does not hide the key, unlike the AES block unit.** `pw.mul`'s results go to ordinary registers and memory, and they are a known function of one secret pair, so 250 traces suffice: fewer than for the reference code, whose leakage is spread over many small instructions. The AES unit kept its state inside; a pointwise unit cannot, because its outputs feed the inverse NTT.
+- **Masking works at both levels and costs one extra pass.** The unit is linear in s_hat, so masking needs no new hardware: twice the `pw.mul` operations and one polynomial addition.
+- **The RTL attack must follow the pipeline.** Hamming distances depend on the previous operation's values, so the attack recovers operations in issue order and models each against the last. A single wrong coefficient breaks the chain. Zero coefficients make every product constant and need special handling: one in the first fixed mask made the control fail at 128 / 256 until the attack always tried 0.
+
+What this does not show:
+- Higher-order leakage. Every byte shares one mask pair, so a second-order (bivariate) attack would break `aes_mask`.
+- Glitches. Verilator evaluates settled values, but FPGA logic glitches can combine masked values. A noiseless simulation also cannot measure the benefit of hiding, which works by adding noise.
+- The interface. The window starts after the inputs are applied, and top-level ports are not sample points: every variant receives an unmasked plaintext and returns the ciphertext, which the test would trivially flag.
+- RSA with TVLA. The RSA cores are attacked above but have no leakage test (beads `fpga-b45`).
+
+### ML-KEM: timing (KyberSlash)
+Before December 2023, the pq-crystals reference compressed decrypted coefficients with `(2t + q/2) / q`, a division of secret-dependent data ([KyberSlash](https://kyberslash.cr.yp.to/)). GCC 11 at -O2 compiles it to a RISC-V `divw`, and many cores' dividers finish early on small quotients. gem5's divider takes a fixed time, so `configs/riscv_se.py --div early-out` models an early-terminating one: 3 cycles plus one per quotient bit. MinorCPU issued a divide's dependents on its static latency estimate and absorbed the extra cycles, so the gem5 patch makes them wait for the actual result.
+
+`make kyberslash_gem5` (`sw/sca/kyberslash.c`, `scripts/kyberslash.py`) attacks ML-KEM-768 decapsulation:
+- **Queries.** The attacker crafts ciphertexts in which every decrypted coefficient but one takes the same division time and decrypts to the same message bit whatever the secret is. The remaining coefficient's division time then depends on whether the target secret coefficient s_i is above or below a threshold.
+- **Classification.** Four such queries per coefficient tell s_i ∈ {-2, ..., 2} apart by which ones run one cycle faster.
+- **Victims.** `poly.c` / `polyvec.c` from the commit before the fix (`bc8e640^`, read from the submodule's history), and the pinned reference, which multiplies and shifts instead.
+
+Results (`results/kyberslash.md`):
+
+| victim | divider | recovered | |
+|---|---|---|---|
+| pre-fix reference | early-out | **256 / 256** | 4 decapsulations per coefficient, one-cycle differences |
+| fixed reference | early-out | 25 / 64 | = the zero coefficients, what guessing 0 gives |
+| pre-fix reference | fixed latency | 25 / 64 | = guessing 0 |
+
+- **One cycle is enough when nothing else varies.** gem5 runs are deterministic, so the timing difference is exactly 0 or 1 cycle. With simulated Gaussian noise the attacker averages: 256 measurements per query at σ = 1 cycle, 2,048 at σ = 4 and 32,768 at σ = 16, growing roughly with σ². That is 33 million decapsulations for a whole polynomial at σ = 16.
+- **Both fixes work alone.** A constant-time divider stops the leak in hardware; the fixed code removes the division in software. The attack needs both a data-dependent instruction and a secret reaching it.
+- Getting a clean signal took care on the measurement side: printing between timed runs moved timings by about 100 cycles, and the first decapsulations ran cold. The harness measures after warm-up runs and prints only at the end.
+
+### ML-DSA: a fault in the challenge hash
+Deterministic ML-DSA signing derives its mask y from the key and the message alone. Sign the same message twice and fault the hash that computes the challenge c in one of the two runs. The faulty signature then holds z' = y + c' s1 and the correct one z = y + c s1, so s1 = (z - z') / (c - c') in the NTT domain, from a single pair.
+
+`make mldsa_fault_gem5` (`sw/sca/mldsa_fault.c`, `scripts/mldsa_fault.py`) runs ML-DSA-44 on gem5 with every Keccak permutation on the Keccak unit. Each attempt signs a message twice. In the second signing, `fault.arm` XORs a random 64-bit value into one lane of the permutation that absorbs μ ∥ w1, in the iteration whose signature is released. The attacker computes c from the signature's challenge seed (`hashlib` SHAKE-256) and checks the recovered s1 against the key (`results/mldsa_fault.md`, 4 attempts each):
+
+| signer | Keccak unit | faulty signatures released | s1 recovered | cycles per signing |
+|---|---|---|---|---|
+| deterministic | `keccak` | 4 / 4 | **from 1 pair** | 3,329,968 |
+| deterministic | `keccak_dup` | 0 / 4 | no | 3,330,123 |
+| deterministic, same fault in both lanes (control) | `keccak_dup` | 4 / 4 | from 1 pair | 3,330,123 |
+| deterministic, verify before release | `keccak` | 0 / 4 | no | 4,193,579 |
+| hedged (random rnd) | `keccak` | 3 / 4 | no | 3,330,433 |
+
+- **One fault discloses the whole of s1**, all 1,024 coefficients. Hedged signing defeats it at no cost: a fresh rnd gives a different y in each run, so the difference no longer cancels.
+- **`keccak_dup` (`designs/keccak_dup.v`) detects it in hardware.** Two Keccak cores, the second one cycle behind, compare their outputs; on a mismatch the unit zeroes its state and sets an error flag that software reads with `kc.rd` lane 25 before releasing a signature. It costs one cycle per permutation (25 instead of 24; about 155 cycles per signing at the CPU clock) and 2.6x the LUTs and 3x the FFs of `keccak`: the comparator and the second core's input copy come on top of the second core. On the ECP5 the placer estimates 55 MHz against 119; routing did not finish (beads `fpga-3qk.10`), so that figure is an upper bound. Its testbench injects 200 single-lane faults (all detected) and 100 identical faults into both lanes (all missed: the control).
+- Verifying the signature before release also catches it, for about 26% more cycles.
+
+## PQC software baseline
+`sw/pqc/` builds the pq-crystals reference ML-KEM (FIPS 203) and ML-DSA (FIPS 204) code (submodules in `third_party/`) for all six parameter sets and checks it against NIST's ACVP test vectors (key generation, encapsulation, decapsulation with valid and modified ciphertexts, deterministic and hedged signing, and verification of valid and modified signatures). This is the "no accelerator" baseline that custom instructions will be measured against.
+
+```bash
+git submodule update --init third_party/kyber third_party/dilithium
+make pqc         # native build + ACVP check
+make pqc_rv64    # static RV64GC build (dockcross Docker image) + ACVP check under qemu-riscv64
+make pqc_gem5    # cycles and per-function profile on gem5 RISC-V -> results/pqc_baseline_gem5.md
+```
+
+On gem5's in-order MinorCPU at 1 GHz (`results/pqc_baseline_gem5.md`), ML-KEM-768 takes about 0.80 / 0.95 / 1.17 million cycles for key generation / encapsulation / decapsulation, and ML-DSA-65 about 2.4 / 7.0 / 2.5 million for key generation / signing / verification. Keccak-f[1600] and the NTT with its pointwise multiplication account for 84-88% of the cycles in every operation. Keccak alone is 29-46% of ML-KEM and 54-67% of ML-DSA key generation and verification. One Keccak-f[1600] permutation costs about 7,700 cycles in software, against 24 cycles for `designs/keccak.v`. One ML-KEM NTT costs about 25,600 cycles, against 896 butterflies at one per cycle for `designs/ntt_bf.v` (939 cycles for the whole transform in `designs/ntt_poly.v`). Those comparisons leave out moving data between the CPU and an accelerator, which the custom-instruction model below adds.
+
+### Custom instructions
+`sw/pqc/ise.h` defines a small RISC-V instruction-set extension (custom-0 opcode) for the hot kernels, modelled on the RTL cores:
+
+- `kc.wr` / `kc.perm` / `kc.rd`: a Keccak-f[1600] unit holding its own 25-lane state (`designs/keccak.v`). Software writes the lanes, permutes, and reads them back.
+- `ntt.bf`: one NTT butterfly on two packed coefficients (`designs/ntt_bf.v`), forward or inverse, for either modulus.
+- `np.wr` / `np.ntt` / `np.rd`: a polynomial-level NTT unit (`designs/ntt_poly.v`) holding a whole 256-coefficient polynomial. Software loads it one coefficient pair per instruction, transforms it with one instruction, and reads it back.
+- `pw.mul`: the pointwise multiplication unit (`designs/pwm.v`). One instruction takes four ML-KEM coefficients of each operand (two base multiplications; the root index is the instruction's funct7 field) or two ML-DSA coefficients, fed by one 64-bit load per operand and followed by one 64-bit store. Every ISE build uses it in place of `poly_basemul_montgomery` / `poly_pointwise_montgomery`.
+
+Like the RTL, the NTT instructions take only canonical inputs in [0, q), and gem5 raises an illegal-instruction fault for anything else. The reference code is not edited. The build makes copies of `fips202.c`, `ntt.c` and `poly.c` with the permutation, the NTTs and the pointwise multiplication renamed out of the way, `sw/pqc/ise_pwm_*.c` supplies the pointwise multiplication, and `sw/pqc/ise_ntt_*.c` supplies NTTs on either unit (`<set>_ise` uses the polynomial unit, `<set>_ise_bf` the butterfly). gem5 gets the instructions from `patches/gem5-pqc-ise.patch`. Their latency, issue interval and host-port cost come from `results/hw_latency.json` (see Timing method), so gem5 never times RTL. Every build passes the NIST ACVP vectors on gem5. A C emulation of the instructions also passes them natively, and breaking a root of unity (also the base multiplication's), a Keccak lane, the input reduction or the inverse scaling makes those checks fail.
+
+```bash
+make gem5_patch      # then rebuild gem5 (see Running)
+make pqc_ise_gem5    # -> results/pqc_ise_gem5.md
+```
+
+Results on the same MinorCPU (`results/pqc_ise_gem5.md`), with the units either at the CPU clock or at their ECP5 f_max:
+
+| speedup over the baseline (all with Keccak and `pw.mul`) | ML-KEM | ML-DSA |
+|---|---|---|
+| butterfly NTT, CPU clock | 2.8-3.5x | 2.6-3.8x |
+| polynomial NTT, 1 lane, CPU clock | 3.3-4.2x | 3.4-4.3x |
+| polynomial NTT, 4 lanes, CPU clock | 3.4-4.2x | 3.5-4.4x |
+| butterfly NTT, ECP5 clock | 1.7-2.3x | 1.2-2.3x |
+| polynomial NTT, 1 lane, ECP5 clock | 2.0-2.5x | 1.5-2.4x |
+| polynomial NTT, 2 lanes, ECP5 clock | 2.3-2.9x | 1.7-2.6x |
+| polynomial NTT, 4 lanes, ECP5 clock | 2.5-3.0x | 1.9-2.7x |
+
+Before `pw.mul` (beads `fpga-6n1.4`) the same configurations reached 1.9-2.5x (ML-KEM) and 2.1-3.3x (ML-DSA) at the CPU clock.
+
+The polynomial unit's lanes cost area and some clock speed (ECP5, from `results/synth_ecp5.md`):
+
+| polynomial NTT unit | ML-KEM cycles / f_max / LUTs / DSPs | ML-DSA cycles / f_max / LUTs / DSPs |
+|---|---|---|
+| 1 lane | 939 / 70.5 MHz / 833 / 4 | 1,073 / 55.2 MHz / 1,550 / 13 |
+| 2 lanes | 491 / 70.8 MHz / 1,950 / 8 | 561 / 50.3 MHz / 3,852 / 26 |
+| 4 lanes | 267 / 66.0 MHz / 4,104 / 16 | 305 / 44.8 MHz / 8,481 / 52 |
+
+What the per-call costs show:
+
+- **Keccak.** A permutation drops from about 7,700 cycles to about 340, including moving the 25 lanes in and out. With the unit at its ECP5 clock it is about 760-830, because each lane transfer takes one 119 MHz cycle.
+- **Butterfly NTT.** An ML-KEM NTT drops from 25,600 cycles to 10,900 at the CPU clock. At the ECP5 clock it is slower than software (28,000; ML-DSA 35,900 against 27,600). Moving operands costs about 10 cycles per butterfly against the unit's 1.
+- **Polynomial NTT.** It removes the per-butterfly traffic: an ML-KEM NTT costs 6,200 cycles at the CPU clock (inverse 8,400-8,500, against 44,800 in software), ML-DSA 5,300-5,500.
+  - Of those 6,200 cycles, the transform is 939. The rest is software loading and reading 256 coefficients, with the reduction to [0, q) and the inverse's scaling.
+  - At the ECP5 clock (70 MHz ML-KEM, 55 MHz ML-DSA), the transform alone takes 13,300 / 19,400 CPU cycles. An NTT then costs 21,400 (ML-KEM) and 27,700-33,200 (ML-DSA) against 25,600 and 27,600 in software. One butterfly per FPGA cycle is barely faster than a 1 GHz core running the reference loop.
+  - With 4 lanes the transform takes 4,000 / 6,800 CPU cycles at the ECP5 clock, and an NTT costs 12,400-13,400 (ML-KEM) and 16,100-18,000 (ML-DSA), about 2x faster than software. Loading and reading the polynomial (128 pairs each way, one 66 / 45 MHz unit cycle per pair) is now most of that. At the CPU clock, where the transform was already a small part, lanes save only 700-1,500 cycles per NTT (ML-KEM 5,400-5,500 with 4 lanes).
+- **Pointwise multiplication.** An ML-KEM `poly_basemul_montgomery` costs about 21,000 cycles in the instrumented baseline (that figure carries the overhead of its 128 instrumented `basemul()` calls) and about 400-440 on `pw.mul` at the CPU clock, of which 64 instructions are the unit's. ML-DSA's `poly_pointwise_montgomery` drops from 5,700 to 700-900. At the ECP5 clock each operation occupies the unit for one 91 / 66 MHz cycle (11 / 16 CPU cycles), so a polynomial costs 2,300-2,400 (ML-KEM) and 4,400-4,600 (ML-DSA): still 9x faster than the software for ML-KEM, but only 1.2x for ML-DSA, whose software loop is already short.
+- **End to end the gains reach 3.3-4.4x at the CPU clock and 1.5-3.0x at the ECP5 clock.** What remains is mostly sampling, packing and the reductions and additions between kernels.
+
+The model has limits. The units' state lives outside the register file, which is correct only on a CPU that executes in order at commit, so `configs/riscv_se.py` allows the extension only with MinorCPU. Clock-domain crossing for the ECP5-clock model is not charged.
+
+### Calibration: AES instructions
+To check the method on a case with a published answer, `make aes_ise_gem5` times one AES-128 block on the same MinorCPU, four ways (`results/aes_ise_gem5.md`):
+- byte-oriented software;
+- T-table software, the usual baseline;
+- RISC-V's standard scalar AES extension (Zkne, the round-level counterpart of AES-NI, already in gem5);
+- a block-level AES unit as custom instructions (`aes.wr` / `aes.enc` / `aes.rd`) behind each RTL core.
+
+| implementation | cycles per block | instructions | vs T-table (cycles) |
+|---|---|---|---|
+| T-table software | 754 | 1,266 | 1.0x |
+| Zkne | 94 | 100 | **8.0x** |
+| Zkne, encrypt twice and compare | 175 | 222 | 4.3x |
+| block unit, `aes_basic`, CPU clock / ECP5 clock | 25 / 143 | 23 | 30.2x / 5.3x |
+| block unit, `aes_mask`, CPU clock / ECP5 clock | 290 / 3,382 | 23 | 2.6x / 0.2x |
+
+Each implementation is timed as one function call, which loads its round keys per block. The abstract of Marshall et al. (["The design of scalar AES Instruction Set Extensions for RISC-V"](https://tches.iacr.org/index.php/TCHES/article/view/8729), TCHES 2021) reports about 10x for the 64-bit ISE over T-table software. gem5 gives 8.0x in cycles and 12.7x in instructions, the same order. The paper's own tables were not checked (its PDF was not reachable from here). The masked unit's cost is its 256-cycle table recomputation on every block: at the FPGA clock that makes it slower than software.
+
+### Custom instructions vs a memory-mapped accelerator
+The units above are tightly coupled: operands go through the register file, one unit cycle per transfer. The usual FPGA accelerator is loosely coupled instead: a device on the system bus with its own registers. `make mmio_gem5` puts the same units, with the same RTL latencies, behind one memory-mapped device:
+- gem5 `PqcMmio`, `configs/riscv_se.py --mmio`, with its register map in `src/dev/riscv/pqc_mmio.hh` in the patch;
+- the same software built with `-DPQC_ISE_MMIO` (`sw/pqc/ise.h`);
+- software stores operands into device registers, writes a command register, polls a status register and loads the result. Each access is uncached and travels through L1, L2 and the memory bus, plus 10 ns at the device.
+
+Every MMIO build passes the NIST ACVP check through the device (`results/mmio_gem5.md`).
+
+Per operation (`sw/pqc/unit_bench.c`, operands in and result out, ML-KEM units, CPU cycles):
+
+| operation | custom instruction, CPU clock | MMIO, CPU clock | custom instruction, ECP5 clock | MMIO, ECP5 clock |
+|---|---|---|---|---|
+| Keccak-f[1600] | 329 | 2,108 (6.4x) | 748 | 2,307 (3.1x) |
+| forward NTT | 2,494 | 11,301 (4.5x) | 17,569 | 23,664 (1.3x) |
+| pointwise product, one polynomial | 388 | 7,811 (20x) | 2,308 | 8,559 (3.7x) |
+| the same, masked (two shares) | 1,219 | 16,003 (13x) | 5,058 | 17,498 (3.5x) |
+| AES-128 block, `aes_basic` | 44 | 334 (7.6x) | 177 | 413 (2.3x) |
+| AES-128 block, `aes_mask` | 309 | 608 (2.0x) | 3,420 | 3,658 (1.1x) |
+
+End to end, at the CPU clock, the custom instructions give 3.3-4.3x over software. The device gives 1.8-2.0x for ML-KEM and 1.2-1.6x for ML-DSA, whose pointwise products move twice the words per polynomial (two 32-bit coefficients per word instead of four 16-bit ones). At the ECP5 clock the device's ML-DSA signing is no faster than software (0.9-1.0x), against 1.5x with custom instructions.
+
+- **The interface, not the unit, sets the cost.** One register access costs about 40 CPU cycles, against one unit cycle for an instruction. A Keccak permutation moves 50 words for 24 cycles of work, and a pointwise polynomial 192 words for about 70, so both are dominated by the bus. The polynomial NTT, about 1,000 cycles of work for 256 words, suffers least.
+- **A slower unit hides the bus.** At the ECP5 clock the units themselves take longer, so the device's penalty shrinks to 1.1-3.7x. The masked AES core, slow either way, costs about the same behind the bus.
+- **The response time adds directly.** From 2 ns to 50 ns per access, a Keccak permutation goes from 1,692 to 4,188 cycles.
+- **Not modelled:** DMA, which would replace per-word transfers with a setup cost plus cache maintenance. Interrupts instead of polling. Clock-domain crossing.
+
+Countermeasures live in the unit, so the bus hides part of their cost. At the CPU clock `keccak_dup` adds one cycle per permutation, invisible behind the bus. At the ECP5 clock its lower f_max (an estimate, see above) doubles the custom instruction's cost (748 to 1,496 cycles) but adds only 10% through the device (2,307 to 2,546).
+
+## Timing method
+Hardware timing and system timing are measured separately and never mixed:
+
+1. **Hardware**: a core's latency is its cycle count from `start` to `ready`/`done`, which its testbench measures and prints as `CYCLES`, divided by f_max from synthesis. `make synth_report` joins the two into `results/synth_ecp5.md`, and writes the same numbers to `results/hw_latency.json`.
+2. **System**: gem5 runs the *software* (the PQC reference code), with each accelerator modelled as a custom instruction whose latency and issue interval come from `results/hw_latency.json`. gem5 never times the RTL itself.
+
+A custom instruction costs a different number of CPU cycles depending on how the unit is clocked, so the report gives two bounds at 1 GHz. **Same clock** charges the RTL cycle count, as if the unit closed timing at the CPU clock (an ASIC view, optimistic for these designs). **Own clock** runs the unit at its ECP5 f_max and rounds its latency up to whole CPU cycles (an FPGA soft accelerator). Keccak-f[1600] costs 24 or 201 CPU cycles under the two models, against about 7,700 in software. Neither model counts moving operands into the unit yet.
+
+`configs/fpga_config.py` runs a binary on a gem5 TimingSimpleCPU (SE mode). `make sim` runs the Verilator testbench binaries this way, so it measures how long the *simulator* takes on a 200MHz in-order x86 CPU, not the hardware: it is not FPGA timing and not side-channel data (beads `fpga-d5e` replaces it). Leakage comes from `make tvla` (above).
 
 ## Running
 This configuration assumes that you have Verilator installed somewhere on PATH. This can be done with an appropriate package manager, such as `sudo apt install verilator`, though you can also clone the repository and compile from source yourself. A Makefile is provided for convenience:
@@ -24,19 +312,36 @@ This configuration assumes that you have Verilator installed somewhere on PATH. 
 ```bash
 make            # Build all designs
 make test       # Build and run all functional tests
-make sim        # Run all designs through gem5 (requires gem5)
+make tvla       # Simulated side-channel leakage test of the AES variants
+make cpa_traces # Simulated AES power traces (Verilator)
+make cpa        # Correlation power analysis key recovery on them (Python numpy, cryptography)
+make dfa_faults # Fault injection into the AES cores (Verilator)
+make dfa        # Differential fault analysis key recovery on the results (Python cryptography)
+make dfa_gem5   # The same attack on faulted Zkne software and the AES block unit on gem5
+make sca_rsa_traces # Simulated power traces of the RSA cores (Verilator)
+make sca_rsa    # SPA / CPA recovery of the RSA private exponent (Python numpy)
+make sca_gem5   # Leakage traces of software on gem5 and CPA on them (software AES)
+make cpa_pwm_traces / make cpa_pwm # ML-KEM: CPA on the pointwise multiplication unit (+ t-test)
+make sca_kem_gem5 # ML-KEM: the same attack on reference and pw.mul software on gem5
+make kyberslash_gem5 # ML-KEM: KyberSlash timing attack (pre-fix vs fixed reference, early-out divider)
+make mldsa_fault_gem5 # ML-DSA: fault on the challenge hash (Keccak unit vs keccak_dup)
+make mmio_gem5   # the same units as a memory-mapped device vs custom instructions on gem5
+make aes_ise_gem5 # AES software vs Zkne vs the AES block unit on gem5 (calibration)
+make notebook   # execute analysis/fpgacrypto.ipynb in place (runs the above as needed)
+make sim        # Run the simulators under gem5 (simulator overhead only; see Timing method)
 make clean      # Remove build artifacts
 ```
 
-Individual designs can be built with `make aes_basic`, `make aes_mask`, `make rsa_ladder`, etc.
+Individual designs can be built with `make aes_basic`, `make aes_mask`, `make rsa_ladder`, etc. The `ntt_poly` testbenches use the pq-crystals reference code as their expected values, so `make test` needs `git submodule update --init third_party/kyber third_party/dilithium` first.
 
-For gem5 simulation, you will need to build gem5 first:
+gem5 is a submodule (github.com/gem5/gem5, v26.0.0.0). Fetch it, then build it, for example in gem5's own Docker build image (RISCV for the PQC baseline, X86 for `make sim`; each takes about an hour):
 
 ```bash
-cd gem5
-scons build/X86/gem5.opt -j$(nproc)
-cd ..
-make sim
+git submodule update --init --depth 1 gem5
+# Each compile job needs 1-2 GB: cap the container and pick -j to fit the free memory
+# (one generated file needs over 4 GB to compile; the gold linker keeps the link under 7 GB)
+docker run --rm --memory 7g --memory-swap 7g --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD/gem5":/gem5 -w /gem5 \
+    ghcr.io/gem5/ubuntu-24.04_all-dependencies:latest scons build/RISCV/gem5.opt -j3 --ignore-style --linker=gold
 ```
 
-You can also run designs manually with `./obj_dir/Vaes_basic` or through gem5 with `./gem5/build/X86/gem5.opt configs/fpga_config.py ./obj_dir/Vaes_basic`. Use `--cpu-clock` to experiment with different FPGA frequencies (default: 200MHz).
+You can also run designs manually with `./obj_dir/Vaes_basic`. Running one under gem5 (`./gem5/build/X86/gem5.opt configs/fpga_config.py ./obj_dir/Vaes_basic`) only times the simulator, and its `--cpu-clock` is the simulated x86 CPU's clock, not an FPGA frequency.

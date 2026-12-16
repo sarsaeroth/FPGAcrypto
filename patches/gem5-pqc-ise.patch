@@ -1,0 +1,958 @@
+diff --git a/src/arch/riscv/insts/standard.cc b/src/arch/riscv/insts/standard.cc
+index ab43e7c..4a95738 100644
+--- a/src/arch/riscv/insts/standard.cc
++++ b/src/arch/riscv/insts/standard.cc
+@@ -50,9 +50,14 @@ namespace RiscvISA
+ std::string
+ RegOp::generateDisassembly(Addr pc, const loader::SymbolTable *symtab) const
+ {
++    // Custom instructions (custom-0, FPGAcrypto ISE) may have no destination or no
++    // sources; reading destRegIdx(0) / srcRegIdx(0) then runs past the operand arrays.
+     std::stringstream ss;
+-    ss << mnemonic << ' ' << registerName(destRegIdx(0)) << ", " <<
+-        registerName(srcRegIdx(0));
++    ss << mnemonic << ' ';
++    if (_numDestRegs >= 1)
++        ss << registerName(destRegIdx(0));
++    if (_numSrcRegs >= 1)
++        ss << ", " << registerName(srcRegIdx(0));
+     if (_numSrcRegs >= 2)
+         ss << ", " << registerName(srcRegIdx(1));
+     if (_numSrcRegs >= 3)
+diff --git a/src/arch/riscv/isa/decoder.isa b/src/arch/riscv/isa/decoder.isa
+index 5252e9d..879b3cf 100644
+--- a/src/arch/riscv/isa/decoder.isa
++++ b/src/arch/riscv/isa/decoder.isa
+@@ -1333,6 +1333,161 @@ decode QUADRANT default Unknown::unknown() {
+             }
+         }
+ 
++        // custom-0: FPGAcrypto PQC extension (src/arch/riscv/pqc_ise.hh, beads fpga-q3u)
++        0x02: decode FUNCT3 {
++            0x0: decode FUNCT7 {
++                format ROp {
++                    // kc.wr rs1, rs2: Keccak lane[rs1] = rs2
++                    0x0: kc_wr({{
++                        if (Rs1 >= 25)
++                            return std::make_shared<IllegalInstFault>(
++                                "kc.wr lane index >= 25", machInst);
++                        pqc_ise::keccakLanes[Rs1] = Rs2;
++                    }}, PqcKeccakIoOp);
++                    // kc.perm: Keccak-f[1600] on the unit's state
++                    0x1: kc_perm({{
++                        pqc_ise::keccakPerm();
++                    }}, PqcKeccakOp);
++                    // kc.rd rd, rs1: rd = Keccak lane[rs1]; lane 25: the
++                    // duplicated unit's error flag (read clears it)
++                    0x2: kc_rd({{
++                        if (Rs1 > 25)
++                            return std::make_shared<IllegalInstFault>(
++                                "kc.rd lane index > 25", machInst);
++                        Rd = Rs1 == 25 ? pqc_ise::keccakReadError()
++                                       : pqc_ise::keccakLanes[Rs1];
++                    }}, PqcKeccakIoOp);
++                }
++            }
++            // ntt.bf rd, rs1, rs2: funct7 bit 0 = inverse (GS) mode, bit 1 = ML-DSA modulus
++            0x1: decode FUNCT7 {
++                format ROp {
++                    0x0: ntt_bf_ct_kem({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 0, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                    0x1: ntt_bf_gs_kem({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 1, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                    0x2: ntt_bf_ct_dsa({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 2, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                    0x3: ntt_bf_gs_dsa({{
++                        uint64_t r;
++                        if (!pqc_ise::nttButterfly(Rs1, Rs2, 3, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "ntt.bf operand not in [0, q)", machInst);
++                        Rd = r;
++                    }}, PqcNttOp);
++                }
++            }
++            // fault.arm rs1, rs2: simulation-only fault injection for fault-attack experiments
++            // (beads fpga-3qk.3; pqc_ise.hh faultArm). Not part of the ISE.
++            0x7: decode FUNCT7 {
++                format ROp {
++                    0x0: fault_arm({{
++                        pqc_ise::faultArm(Rs1, Rs2);
++                    }}, IntAluOp);
++                }
++            }
++            // AES-128 block unit (beads fpga-mu9)
++            //   aes.wr rs1, rs2: input half rs1 (0 key lo, 1 key hi, 2 pt lo, 3 pt hi) = rs2
++            //   aes.enc:         encrypt
++            //   aes.rd rd, rs1:  rd = ciphertext half rs1 (0 lo, 1 hi), 2: error flag (aes_fault)
++            0x3: decode FUNCT7 {
++                format ROp {
++                    0x0: aes_wr({{
++                        if (Rs1 >= 4)
++                            return std::make_shared<IllegalInstFault>(
++                                "aes.wr index >= 4", machInst);
++                        pqc_ise::aesIn[Rs1] = Rs2;
++                    }}, AesUnitIoOp);
++                    0x1: aes_enc({{
++                        pqc_ise::aesEncrypt();
++                    }}, AesUnitOp);
++                    0x2: aes_rd({{
++                        if (Rs1 >= 3)
++                            return std::make_shared<IllegalInstFault>(
++                                "aes.rd index >= 3", machInst);
++                        Rd = Rs1 == 2 ? pqc_ise::aesError : pqc_ise::aesOut[Rs1];
++                    }}, AesUnitIoOp);
++                }
++            }
++            // pw.mul rd, rs1, rs2: pointwise multiplication unit (beads fpga-6n1.4,
++            // pqc_ise.hh pwMul). funct7 = root index (0..63, ML-KEM) or 64 (ML-DSA)
++            0x4: decode FUNCT7 {
++                format ROp {
++                    0x40: pw_mul_dsa({{
++                        uint64_t r;
++                        if (!pqc_ise::pwMul(Rs1, Rs2, 64, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "pw.mul coefficient not in (-q, q)", machInst);
++                        Rd = r;
++                    }}, PqcPwmOp);
++                    default: pw_mul_kem({{
++                        const unsigned f7 = bits(machInst, 31, 25);
++                        uint64_t r;
++                        if (f7 >= 64 || !pqc_ise::pwMul(Rs1, Rs2, f7, r))
++                            return std::make_shared<IllegalInstFault>(
++                                "pw.mul root index or coefficient out of range", machInst);
++                        Rd = r;
++                    }}, PqcPwmOp);
++                }
++            }
++            // Polynomial NTT unit (beads fpga-6n1.3). funct7 = op << 2 | dsa << 1 | inverse
++            //   np.wr rs1, rs2: coefficients 2*rs1, 2*rs1+1 <= rs2[31:0], rs2[63:32] (canonical)
++            //   np.rd rd, rs1:  rd <= coefficient 2*rs1 | coefficient 2*rs1+1 << 32
++            //   np.ntt:         forward or inverse transform of the 256 coefficients
++            0x2: decode FUNCT7 {
++                format ROp {
++                    0x0: np_wr_kem({{
++                        if (Rs1 >= 128 || (Rs2 & 0xffffffffULL) >= 3329 || (Rs2 >> 32) >= 3329)
++                            return std::make_shared<IllegalInstFault>(
++                                "np.wr index or coefficient out of range", machInst);
++                        pqc_ise::nttPolyCoef[2 * Rs1] = Rs2 & 0xffffffffULL;
++                        pqc_ise::nttPolyCoef[2 * Rs1 + 1] = Rs2 >> 32;
++                    }}, PqcNttPolyIoOp);
++                    0x2: np_wr_dsa({{
++                        if (Rs1 >= 128 || (Rs2 & 0xffffffffULL) >= 8380417 || (Rs2 >> 32) >= 8380417)
++                            return std::make_shared<IllegalInstFault>(
++                                "np.wr index or coefficient out of range", machInst);
++                        pqc_ise::nttPolyCoef[2 * Rs1] = Rs2 & 0xffffffffULL;
++                        pqc_ise::nttPolyCoef[2 * Rs1 + 1] = Rs2 >> 32;
++                    }}, PqcNttPolyIoOp);
++                    0x4: np_rd({{
++                        if (Rs1 >= 128)
++                            return std::make_shared<IllegalInstFault>(
++                                "np.rd index out of range", machInst);
++                        Rd = pqc_ise::nttPolyCoef[2 * Rs1] |
++                             pqc_ise::nttPolyCoef[2 * Rs1 + 1] << 32;
++                    }}, PqcNttPolyIoOp);
++                    0x8: np_ntt_kem({{
++                        pqc_ise::nttPolyTransform(false, false);
++                    }}, PqcNttPolyOp);
++                    0x9: np_intt_kem({{
++                        pqc_ise::nttPolyTransform(false, true);
++                    }}, PqcNttPolyOp);
++                    0xa: np_ntt_dsa({{
++                        pqc_ise::nttPolyTransform(true, false);
++                    }}, PqcNttPolyOp);
++                    0xb: np_intt_dsa({{
++                        pqc_ise::nttPolyTransform(true, true);
++                    }}, PqcNttPolyOp);
++                }
++            }
++        }
++
+         0x03: decode FUNCT3 {
+             format FenceOp {
+                 0x0: fence({{
+@@ -2376,7 +2531,9 @@ decode QUADRANT default Unknown::unknown() {
+                     0x1b: decode BS {
+                         0x0: decode RVTYPE {
+                             0x1: aes64esm({{
+-                                Rd_sd = _rvk_emu_aes64esm(Rs1_sd, Rs2_sd);
++                                // fault hook: FPGAcrypto fault.arm target 0
++                                Rd_sd = pqc_ise::faultZkne(
++                                    _rvk_emu_aes64esm(Rs1_sd, Rs2_sd));
+                             }});
+                         }
+                     }
+diff --git a/src/arch/riscv/isa/includes.isa b/src/arch/riscv/isa/includes.isa
+index b4be0e4..feefeb3 100644
+--- a/src/arch/riscv/isa/includes.isa
++++ b/src/arch/riscv/isa/includes.isa
+@@ -93,6 +93,7 @@ using namespace RiscvISA;
+ }};
+ 
+ output exec {{
++#include "arch/riscv/pqc_ise.hh"
+ #include <cfenv>
+ #include <cmath>
+ #include <string>
+diff --git a/src/arch/riscv/pqc_ise.hh b/src/arch/riscv/pqc_ise.hh
+new file mode 100644
+index 0000000..cc1da1e
+--- /dev/null
++++ b/src/arch/riscv/pqc_ise.hh
+@@ -0,0 +1,432 @@
++/*
++ * FPGAcrypto PQC instruction-set extension (beads fpga-q3u): functional models of the
++ * Keccak-f[1600] core (designs/keccak.v) and the NTT butterfly (designs/ntt_bf.v), for
++ * the custom-0 instructions in decoder.isa. Their timing is not here: each instruction
++ * has its own op class (PqcKeccak, PqcNtt), and the CPU config gives those op classes
++ * the latency and issue interval measured on the RTL (results/hw_latency.json).
++ *
++ * The Keccak unit's 25-lane state lives here, outside the register file, as the RTL's
++ * state register does. That is correct only for one hardware thread on a CPU that
++ * executes in program order at commit (MinorCPU, or the simple CPUs); configs/riscv_se.py
++ * refuses to run the extension on anything else.
++ */
++
++#ifndef __ARCH_RISCV_PQC_ISE_HH__
++#define __ARCH_RISCV_PQC_ISE_HH__
++
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++namespace gem5
++{
++
++namespace RiscvISA
++{
++
++namespace pqc_ise
++{
++
++inline uint64_t keccakLanes[25];
++
++inline uint64_t
++rotl64(uint64_t x, unsigned n)
++{
++    return n == 0 ? x : (x << n) | (x >> (64 - n));
++}
++
++// Keccak-f[1600] as specified in FIPS 202, section 3. Lane (x, y) is keccakLanes[x + 5 * y].
++inline void
++keccakF1600()
++{
++    static const uint64_t rc[24] = {
++        0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL,
++        0x8000000080008000ULL, 0x000000000000808bULL, 0x0000000080000001ULL,
++        0x8000000080008081ULL, 0x8000000000008009ULL, 0x000000000000008aULL,
++        0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
++        0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL,
++        0x8000000000008003ULL, 0x8000000000008002ULL, 0x8000000000000080ULL,
++        0x000000000000800aULL, 0x800000008000000aULL, 0x8000000080008081ULL,
++        0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
++    };
++    // rho offsets r[x + 5 * y]
++    static const unsigned rho[25] = {
++        0, 1, 62, 28, 27,
++        36, 44, 6, 55, 20,
++        3, 10, 43, 25, 39,
++        41, 45, 15, 21, 8,
++        18, 2, 61, 56, 14,
++    };
++    uint64_t *a = keccakLanes;
++    for (int round = 0; round < 24; round++) {
++        uint64_t c[5], d[5], b[25];
++        for (int x = 0; x < 5; x++)
++            c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
++        for (int x = 0; x < 5; x++)
++            d[x] = c[(x + 4) % 5] ^ rotl64(c[(x + 1) % 5], 1);
++        for (int i = 0; i < 25; i++)
++            a[i] ^= d[i % 5];
++        // rho and pi: B[y, 2x + 3y] = rot(A[x, y], r[x, y])
++        for (int x = 0; x < 5; x++)
++            for (int y = 0; y < 5; y++)
++                b[y + 5 * ((2 * x + 3 * y) % 5)] = rotl64(a[x + 5 * y], rho[x + 5 * y]);
++        // chi
++        for (int y = 0; y < 5; y++)
++            for (int x = 0; x < 5; x++)
++                a[x + 5 * y] = b[x + 5 * y] ^ (~b[(x + 1) % 5 + 5 * y] & b[(x + 2) % 5 + 5 * y]);
++        // iota
++        a[0] ^= rc[round];
++    }
++}
++
++// One butterfly of designs/ntt_bf.v. rs1 packs a (bits 31:0) and b (bits 63:32);
++// the result packs a' and b' the same way. funct7 bit 0 selects the mode
++// (0: Cooley-Tukey a' = a + zeta*b, b' = a - zeta*b; 1: Gentleman-Sande a' = a + b,
++// b' = (a - b)*zeta), bit 1 the modulus (0: 3329, 1: 8380417). Like the RTL, the unit
++// is defined only for canonical inputs in [0, q); returns false for anything else so
++// the instruction can fault instead of hiding a software bug.
++inline bool
++nttButterfly(uint64_t rs1, uint64_t zeta, unsigned funct7, uint64_t &rd)
++{
++    const uint64_t q = (funct7 & 2) ? 8380417 : 3329;
++    const uint64_t a = rs1 & 0xffffffffULL;
++    const uint64_t b = rs1 >> 32;
++    if (a >= q || b >= q || zeta >= q)
++        return false;
++    uint64_t a2, b2;
++    if (funct7 & 1) {
++        a2 = (a + b) % q;
++        b2 = ((a + q - b) % q) * zeta % q;
++    } else {
++        const uint64_t t = b * zeta % q;
++        a2 = (a + t) % q;
++        b2 = (a + q - t) % q;
++    }
++    rd = a2 | (b2 << 32);
++    return true;
++}
++
++// Polynomial-level NTT unit (designs/ntt_poly.v, beads fpga-6n1.3): 256 coefficients of
++// local memory, loaded and read one pair per instruction, and a whole transform per
++// np.ntt. Forward: Cooley-Tukey layers len = 128 .. 2 (ML-KEM, 7 layers) or .. 1 (ML-DSA,
++// 8 layers); inverse: Gentleman-Sande layers in the opposite order, unscaled. The roots
++// are visited in the same order as the RTL's ROM (scripts/gen_ntt_zetas.py).
++inline uint64_t nttPolyCoef[256];
++
++inline uint64_t
++powMod(uint64_t b, uint64_t e, uint64_t q)
++{
++    uint64_t r = 1;
++    b %= q;
++    while (e) {
++        if (e & 1)
++            r = r * b % q;
++        b = b * b % q;
++        e >>= 1;
++    }
++    return r;
++}
++
++inline unsigned
++bitRev(unsigned k, unsigned bits)
++{
++    unsigned r = 0;
++    for (unsigned i = 0; i < bits; i++)
++        r |= ((k >> i) & 1) << (bits - 1 - i);
++    return r;
++}
++
++inline void
++nttPolyTransform(bool dsa, bool inverse)
++{
++    const uint64_t q = dsa ? 8380417 : 3329;
++    const uint64_t root = dsa ? 1753 : 17;
++    const unsigned bits = dsa ? 8 : 7;
++    const unsigned last = (1u << bits) - 1;
++    const int lgLast = dsa ? 0 : 1;
++    unsigned k = 0;  // blocks visited so far = position in the root sequence
++    for (int step = 0; step <= 7 - lgLast; step++) {
++        const int lg = inverse ? lgLast + step : 7 - step;
++        const unsigned len = 1u << lg;
++        for (unsigned blk = 0; blk < (128u >> lg); blk++, k++) {
++            const uint64_t zeta = inverse
++                ? (q - powMod(root, bitRev(last - k, bits), q)) % q
++                : powMod(root, bitRev(k + 1, bits), q);
++            for (unsigned i = 0; i < len; i++) {
++                const unsigned j = (blk << (lg + 1)) + i;
++                uint64_t r;
++                nttButterfly(nttPolyCoef[j] | nttPolyCoef[j + len] << 32, zeta,
++                             (dsa ? 2 : 0) | (inverse ? 1 : 0), r);
++                nttPolyCoef[j] = r & 0xffffffffULL;
++                nttPolyCoef[j + len] = r >> 32;
++            }
++        }
++    }
++}
++
++// Pointwise multiplication unit (designs/pwm.v, beads fpga-6n1.4), pw.mul. Fields of rs1
++// and rs2 are signed coefficients, which must lie in (-q, q); results are canonical.
++//   funct7 < 64, ML-KEM: four 16-bit fields, two degree-1 pairs; pair 0 multiplied modulo
++//     X^2 - zeta, pair 1 modulo X^2 + zeta, zeta = 17^brv7(64 + funct7) mod 3329, and the
++//     products scaled by 2^-16 (the reference poly_basemul_montgomery()).
++//   funct7 = 64, ML-DSA: two 32-bit fields, c_i = a_i b_i 2^-32 mod 8380417 (the reference
++//     poly_pointwise_montgomery()).
++// Returns false for an operand out of range.
++inline bool
++pwMul(uint64_t rs1, uint64_t rs2, unsigned funct7, uint64_t &rd)
++{
++    const bool dsa = funct7 == 64;
++    const int64_t q = dsa ? 8380417 : 3329;
++    const unsigned fields = dsa ? 2 : 4, width = dsa ? 32 : 16;
++    int64_t a[4], b[4];
++    for (unsigned i = 0; i < fields; i++) {
++        if (dsa) {
++            a[i] = (int32_t)(uint32_t)(rs1 >> (32 * i));
++            b[i] = (int32_t)(uint32_t)(rs2 >> (32 * i));
++        } else {
++            a[i] = (int16_t)(uint16_t)(rs1 >> (16 * i));
++            b[i] = (int16_t)(uint16_t)(rs2 >> (16 * i));
++        }
++        if (a[i] <= -q || a[i] >= q || b[i] <= -q || b[i] >= q)
++            return false;
++        a[i] = (a[i] + q) % q;
++        b[i] = (b[i] + q) % q;
++    }
++    // 2^-RB mod q
++    const uint64_t rinv = powMod(dsa ? (1ULL << 32) % q : (1ULL << 16) % q, q - 2, q);
++    uint64_t c[4];
++    if (dsa) {
++        for (unsigned i = 0; i < 2; i++)
++            c[i] = (uint64_t)(a[i] * b[i] % q) * rinv % q;
++    } else {
++        const uint64_t z = powMod(17, bitRev(64 + funct7, 7), q);
++        for (unsigned p = 0; p < 2; p++) {
++            const uint64_t zp = p ? (q - z) % q : z;
++            const uint64_t a0 = a[2 * p], a1 = a[2 * p + 1], b0 = b[2 * p], b1 = b[2 * p + 1];
++            c[2 * p] = (a0 * b0 + (a1 * b1 % q) * zp) % q * rinv % q;
++            c[2 * p + 1] = (a0 * b1 + a1 * b0) % q * rinv % q;
++        }
++    }
++    rd = 0;
++    for (unsigned i = 0; i < fields; i++)
++        rd |= c[i] << (width * i);
++    return true;
++}
++
++// AES-128 block unit (beads fpga-mu9): the AES cores (designs/aes_*.v) as one custom
++// instruction. Key and plaintext are written in 64-bit halves (little-endian: byte 0 of the
++// FIPS block in bits 7:0 of half 0), aes.enc encrypts, the ciphertext is read in halves. The
++// state lives here, outside the register file, as the RTL's does.
++inline uint64_t aesIn[4];   // key lo, key hi, plaintext lo, plaintext hi
++inline uint64_t aesOut[2];  // ciphertext lo, hi
++inline uint64_t aesError;   // aes_fault: the lanes disagreed, ciphertext withheld (0)
++
++// Fault injection (beads fpga-3qk.3): the attacker's laser or glitch, not part of the ISE,
++// as the RTL testbench's fault_inject port is not part of the core. fault.arm queues a fault
++// for the k-th following execution of its target (k = 0: the next one):
++//   target 0: aes64esm (Zkne): its result is XORed with the value;
++//   target 1: aes.enc: the value's low byte is XORed into state byte pos as it enters
++//             round 9, in lane A (lanes bit 0) and/or lane B (bit 1);
++//   target 2: kc.perm (beads fpga-3qk.7): the value is XORed into lane pos (0..24) of the
++//             permutation's result, in lane A and/or B of keccak_dup.
++// rs1 = target | lanes << 4 | k << 8 | pos << 16, rs2 = value.
++struct Fault
++{
++    unsigned target, lanes, k, pos;
++    uint64_t value;
++};
++inline std::vector<Fault> faults;
++
++inline void
++faultArm(uint64_t rs1, uint64_t rs2)
++{
++    faults.push_back({unsigned(rs1 & 0xf), unsigned((rs1 >> 4) & 0xf),
++                      unsigned((rs1 >> 8) & 0xff), unsigned((rs1 >> 16) & 0x1f), rs2});
++}
++
++// Faults due at this execution of target: XOR of their values per lane (lane 0 = A).
++// The others count down.
++inline void
++faultsDue(unsigned target, uint64_t due[2], unsigned pos[2])
++{
++    due[0] = due[1] = 0;
++    pos[0] = pos[1] = 0;
++    for (auto it = faults.begin(); it != faults.end();) {
++        if (it->target != target) {
++            ++it;
++        } else if (it->k) {
++            --it->k;
++            ++it;
++        } else {
++            for (int l = 0; l < 2; l++) {
++                if (target == 0 || (it->lanes >> l & 1)) {
++                    due[l] ^= it->value;
++                    pos[l] = it->pos;
++                }
++            }
++            it = faults.erase(it);
++        }
++    }
++}
++
++// kc.perm. The unit's model follows its RTL core (environment FPGACRYPTO_KECCAK_CORE, set by
++// configs/riscv_se.py --ise-keccak): keccak_dup (designs/keccak_dup.v) computes two lanes and,
++// if they disagree, zeroes the state and sets a sticky error flag, which software reads (and
++// clears) as lane 25 with kc.rd.
++inline uint64_t keccakError;
++
++inline void
++keccakPerm()
++{
++    uint64_t due[2];
++    unsigned pos[2];
++    faultsDue(2, due, pos);
++    static const char *core = std::getenv("FPGACRYPTO_KECCAK_CORE");
++    static const bool dual = core && !std::strcmp(core, "keccak_dup");
++    if (!dual) {
++        keccakF1600();
++        keccakLanes[pos[0] % 25] ^= due[0];
++        return;
++    }
++    uint64_t in[25], a[25];
++    std::memcpy(in, keccakLanes, sizeof in);
++    keccakF1600();
++    std::memcpy(a, keccakLanes, sizeof a);
++    a[pos[0] % 25] ^= due[0];
++    std::memcpy(keccakLanes, in, sizeof in);
++    keccakF1600();
++    keccakLanes[pos[1] % 25] ^= due[1];
++    if (std::memcmp(a, keccakLanes, sizeof a)) {
++        keccakError = 1;
++        std::memset(keccakLanes, 0, sizeof a);
++    }
++}
++
++inline uint64_t
++keccakReadError()
++{
++    uint64_t e = keccakError;
++    keccakError = 0;
++    return e;
++}
++
++inline uint64_t
++faultZkne(uint64_t result)
++{
++    uint64_t due[2];
++    unsigned pos[2];
++    faultsDue(0, due, pos);
++    return result ^ due[0];
++}
++
++inline uint8_t
++aesXtime(uint8_t x)
++{
++    return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b));
++}
++
++inline uint8_t
++aesSbox(uint8_t x)
++{
++    // Multiplicative inverse in GF(2^8) (x^254), then the affine map
++    uint8_t inv = 1, b = x;
++    for (int e = 254; e; e >>= 1) {
++        if (e & 1) {
++            uint8_t p = 0, a = inv, c = b;
++            for (int i = 0; i < 8; i++) {
++                if (c & 1) p ^= a;
++                a = aesXtime(a);
++                c >>= 1;
++            }
++            inv = p;
++        }
++        uint8_t p = 0, a = b, c = b;
++        for (int i = 0; i < 8; i++) {
++            if (c & 1) p ^= a;
++            a = aesXtime(a);
++            c >>= 1;
++        }
++        b = p;
++    }
++    if (x == 0) inv = 0;
++    uint8_t s = inv;
++    for (int r = 1; r <= 4; r++)
++        s ^= (uint8_t)((inv << r) | (inv >> (8 - r)));
++    return s ^ 0x63;
++}
++
++// One AES-128 encryption of aesIn; fault (a byte, at state byte pos) enters round 9.
++inline void
++aesLane(uint8_t fault, unsigned pos, uint8_t out[16])
++{
++    uint8_t k[16], s[16], t[16];
++    for (int i = 0; i < 16; i++) {
++        k[i] = (uint8_t)(aesIn[i / 8] >> (8 * (i % 8)));
++        s[i] = (uint8_t)(aesIn[2 + i / 8] >> (8 * (i % 8))) ^ k[i];
++    }
++    static const uint8_t rcon[10] = {0x01, 0x02, 0x04, 0x08, 0x10,
++                                     0x20, 0x40, 0x80, 0x1b, 0x36};
++    for (int round = 1; round <= 10; round++) {
++        if (round == 9)
++            s[pos] ^= fault;
++        // Next round key
++        uint8_t w[4] = {aesSbox(k[13]), aesSbox(k[14]), aesSbox(k[15]),
++                        aesSbox(k[12])};
++        w[0] ^= rcon[round - 1];
++        for (int c = 0; c < 4; c++)
++            for (int r = 0; r < 4; r++)
++                k[4 * c + r] ^= c ? k[4 * (c - 1) + r] : w[r];
++        // SubBytes and ShiftRows (state byte r + 4c)
++        for (int r = 0; r < 4; r++)
++            for (int c = 0; c < 4; c++)
++                t[r + 4 * c] = aesSbox(s[r + 4 * ((c + r) & 3)]);
++        if (round < 10) {
++            for (int c = 0; c < 4; c++) {
++                uint8_t *a = t + 4 * c;
++                uint8_t all = a[0] ^ a[1] ^ a[2] ^ a[3], a0 = a[0];
++                a[0] ^= all ^ aesXtime(a[0] ^ a[1]);
++                a[1] ^= all ^ aesXtime(a[1] ^ a[2]);
++                a[2] ^= all ^ aesXtime(a[2] ^ a[3]);
++                a[3] ^= all ^ aesXtime(a[3] ^ a0);
++            }
++        }
++        for (int i = 0; i < 16; i++)
++            s[i] = t[i] ^ k[i];
++    }
++    memcpy(out, s, 16);
++}
++
++// The unit follows the RTL core behind it (configs/riscv_se.py --ise-aes sets
++// FPGACRYPTO_AES_CORE): aes_fault computes two lanes and releases the ciphertext only if
++// they agree, as designs/aes_fault.v does; the other cores have one lane.
++inline void
++aesEncrypt()
++{
++    uint64_t due[2];
++    unsigned pos[2];
++    faultsDue(1, due, pos);
++    const char *core = std::getenv("FPGACRYPTO_AES_CORE");
++    bool dual = core && !std::strcmp(core, "aes_fault");
++    uint8_t a[16], b[16];
++    aesLane((uint8_t)due[0], pos[0], a);
++    aesError = 0;
++    if (dual) {
++        aesLane((uint8_t)due[1], pos[1], b);
++        if (memcmp(a, b, 16)) {
++            memset(a, 0, 16);
++            aesError = 1;
++        }
++    }
++    aesOut[0] = aesOut[1] = 0;
++    for (int i = 0; i < 16; i++)
++        aesOut[i / 8] |= (uint64_t)a[i] << (8 * (i % 8));
++}
++
++} // namespace pqc_ise
++
++} // namespace RiscvISA
++
++} // namespace gem5
++
++#endif // __ARCH_RISCV_PQC_ISE_HH__
+diff --git a/src/arch/riscv/tlb.cc b/src/arch/riscv/tlb.cc
+index 5f88d5f..ed7b6bf 100644
+--- a/src/arch/riscv/tlb.cc
++++ b/src/arch/riscv/tlb.cc
+@@ -647,7 +647,12 @@ TLB::translate(const RequestPtr &req, ThreadContext *tc,
+             return std::make_shared<GenericPageTableFault>(req->getVaddr());
+ 
+         req->setPaddr(paddr);
+-        return finalizePhysical(req, tc, mode);
++        Fault fault = finalizePhysical(req, tc, mode);
++        // FPGAcrypto: apply the PMA's uncacheable ranges in SE mode too, so a device
++        // mapped into the process (Process::map) is accessed uncached, as in FS mode
++        if (fault == NoFault)
++            fault = pma->check(req, mode);
++        return fault;
+     }
+ }
+ 
+diff --git a/src/cpu/FuncUnit.py b/src/cpu/FuncUnit.py
+index 704b3b3..9570858 100644
+--- a/src/cpu/FuncUnit.py
++++ b/src/cpu/FuncUnit.py
+@@ -95,6 +95,14 @@ class OpClass(Enum):
+         "SimdSm3",
+         "SimdSm4e",
+         "SimdCrc",
++        "PqcKeccak",
++        "PqcKeccakIo",
++        "PqcNtt",
++        "PqcNttPoly",
++        "PqcNttPolyIo",
++        "PqcPwm",
++        "AesUnit",
++        "AesUnitIo",
+         "SimdPredAlu",
+         "SimdDotProd",
+         "Matrix",
+diff --git a/src/cpu/minor/dyn_inst.hh b/src/cpu/minor/dyn_inst.hh
+index 07f4c43..9355932 100644
+--- a/src/cpu/minor/dyn_inst.hh
++++ b/src/cpu/minor/dyn_inst.hh
+@@ -227,6 +227,11 @@ class MinorDynInst : public RefCounted
+     Cycles extraCommitDelay{0};
+     TimingExpr *extraCommitDelayExpr = nullptr;
+ 
++    /** The destinations' ready time depends on operand values (an
++     *  extraCommitLatExpr), so it is unknown at issue: dependents wait for
++     *  this instruction to commit, as for a load (FPGAcrypto patch) */
++    bool unpredictableDests = false;
++
+     /** Once issued, extraCommitDelay becomes minimumCommitCycle
+      *  to account for delay in absolute time */
+     Cycles minimumCommitCycle{0};
+diff --git a/src/cpu/minor/execute.cc b/src/cpu/minor/execute.cc
+index 7ff07e1..2f350de 100644
+--- a/src/cpu/minor/execute.cc
++++ b/src/cpu/minor/execute.cc
+@@ -718,6 +718,11 @@ Execute::issue(ThreadID thread_id)
+                         inst->extraCommitDelay = extra_dest_retire_lat;
+                         inst->extraCommitDelayExpr =
+                             extra_dest_retire_lat_expr;
++                        /* A data-dependent latency is only known at
++                         *  commit, when it is evaluated: dependents must not
++                         *  issue on the static estimate (FPGAcrypto patch) */
++                        inst->unpredictableDests =
++                            extra_dest_retire_lat_expr != NULL;
+ 
+                         if (issued_mem_ref) {
+                             /* Remember which instruction this memory op
+@@ -774,7 +779,8 @@ Execute::issue(ThreadID thread_id)
+                             extra_dest_retire_lat +
+                             extra_assumed_lat,
+                             cpu.getContext(thread_id),
+-                            issued_mem_ref && extra_assumed_lat == Cycles(0));
++                            (issued_mem_ref && extra_assumed_lat == Cycles(0)) ||
++                            inst->unpredictableDests);
+ 
+                         /* Push the instruction onto the inFlight queue so
+                          *  it can be committed in order */
+@@ -1444,7 +1450,8 @@ Execute::commit(ThreadID thread_id, bool only_commit_microops, bool discard,
+                 lsq.completeMemBarrierInst(inst, committed_inst);
+             }
+ 
+-            scoreboard[thread_id].clearInstDests(inst, inst->isMemRef());
++            scoreboard[thread_id].clearInstDests(inst,
++                inst->isMemRef() || inst->unpredictableDests);
+         }
+ 
+         /* Handle per-cycle instruction counting */
+diff --git a/src/cpu/op_class.hh b/src/cpu/op_class.hh
+index 0613e55..73993e0 100644
+--- a/src/cpu/op_class.hh
++++ b/src/cpu/op_class.hh
+@@ -105,6 +105,14 @@ static const OpClass SimdSha3Op = enums::SimdSha3;
+ static const OpClass SimdSm3Op = enums::SimdSm3;
+ static const OpClass SimdSm4eOp = enums::SimdSm4e;
+ static const OpClass SimdCrcOp = enums::SimdCrc;
++static const OpClass PqcKeccakOp = enums::PqcKeccak;
++static const OpClass PqcKeccakIoOp = enums::PqcKeccakIo;
++static const OpClass PqcNttOp = enums::PqcNtt;
++static const OpClass PqcNttPolyOp = enums::PqcNttPoly;
++static const OpClass PqcNttPolyIoOp = enums::PqcNttPolyIo;
++static const OpClass PqcPwmOp = enums::PqcPwm;
++static const OpClass AesUnitOp = enums::AesUnit;
++static const OpClass AesUnitIoOp = enums::AesUnitIo;
+ static const OpClass SimdPredAluOp = enums::SimdPredAlu;
+ static const OpClass MatrixOp = enums::Matrix;
+ static const OpClass MatrixMovOp = enums::MatrixMov;
+diff --git a/src/dev/riscv/PqcMmio.py b/src/dev/riscv/PqcMmio.py
+new file mode 100644
+index 0000000..2ba0aed
+--- /dev/null
++++ b/src/dev/riscv/PqcMmio.py
+@@ -0,0 +1,16 @@
++# FPGAcrypto memory-mapped PQC/AES accelerator (beads fpga-3qk.8). See pqc_mmio.hh.
++
++from m5.objects.Device import BasicPioDevice
++from m5.params import *
++
++
++class PqcMmio(BasicPioDevice):
++    type = "PqcMmio"
++    cxx_header = "dev/riscv/pqc_mmio.hh"
++    cxx_class = "gem5::PqcMmio"
++
++    keccak_latency = Param.Cycles(24, "Keccak-f[1600], unit latency")
++    np_latency = Param.Cycles(939, "whole NTT, polynomial unit latency")
++    pw_latency = Param.Cycles(9, "pointwise unit pipeline latency")
++    pw_issue = Param.Cycles(1, "pointwise unit issue interval")
++    aes_latency = Param.Cycles(11, "AES-128 block, unit latency")
+diff --git a/src/dev/riscv/SConscript b/src/dev/riscv/SConscript
+index eeba29d..2c26289 100755
+--- a/src/dev/riscv/SConscript
++++ b/src/dev/riscv/SConscript
+@@ -48,6 +48,9 @@ SimObject(
+     tags=['riscv isa']
+ )
+ SimObject('RTC.py', sim_objects=['RiscvRTC'], tags=['riscv isa'])
++# FPGAcrypto memory-mapped PQC/AES accelerator (beads fpga-3qk.8)
++SimObject('PqcMmio.py', sim_objects=['PqcMmio'], tags=['riscv isa'])
++Source('pqc_mmio.cc', tags=['riscv isa'])
+ SimObject('RiscvVirtIOMMIO.py', sim_objects=['RiscvMmioVirtIO'],
+     tags=['riscv isa'])
+ 
+diff --git a/src/dev/riscv/pqc_mmio.cc b/src/dev/riscv/pqc_mmio.cc
+new file mode 100644
+index 0000000..e4f7211
+--- /dev/null
++++ b/src/dev/riscv/pqc_mmio.cc
+@@ -0,0 +1,103 @@
++/*
++ * FPGAcrypto memory-mapped PQC/AES accelerator (beads fpga-3qk.8). See pqc_mmio.hh.
++ */
++
++#include "dev/riscv/pqc_mmio.hh"
++
++#include "arch/riscv/pqc_ise.hh"
++#include "base/logging.hh"
++#include "mem/packet_access.hh"
++
++namespace gem5
++{
++
++namespace pqc = RiscvISA::pqc_ise;
++
++PqcMmio::PqcMmio(const Params &p) : BasicPioDevice(p, 0x4000) {}
++
++void
++PqcMmio::command(uint64_t cmd)
++{
++    Cycles lat(0);
++    if (cmd == 0x01) {
++        pqc::keccakPerm();
++        lat = params().keccak_latency;
++    } else if ((cmd & ~3ULL) == 0x10) {
++        pqc::nttPolyTransform(cmd & 2, cmd & 1);
++        lat = params().np_latency;
++    } else if ((cmd & ~1ULL) == 0x20) {
++        const bool dsa = cmd & 1;
++        const unsigned n = dsa ? 128 : 64;
++        for (unsigned k = 0; k < n; k++)
++            if (!pqc::pwMul(pwA[k], pwB[k], dsa ? 64 : k, pwR[k]))
++                pwError = 1;
++        lat = Cycles((n - 1) * params().pw_issue + params().pw_latency);
++    } else if (cmd == 0x30) {
++        pqc::aesEncrypt();
++        lat = params().aes_latency;
++    } else {
++        panic("PqcMmio: unknown command %#x", cmd);
++    }
++    busyUntil = curTick() + cyclesToTicks(lat);
++}
++
++Tick
++PqcMmio::read(PacketPtr pkt)
++{
++    const Addr off = pkt->getAddr() - pioAddr;
++    panic_if(pkt->getSize() != 8 || (off & 7), "PqcMmio: %u-byte access at %#x",
++             pkt->getSize(), off);
++    uint64_t v = 0;
++    if (off < 25 * 8)
++        v = pqc::keccakLanes[off / 8];
++    else if (off == 25 * 8)
++        v = pqc::keccakReadError();
++    else if (off == 0x108)
++        v = curTick() < busyUntil;
++    else if (off == 0x110) {
++        v = pwError;
++        pwError = 0;
++    } else if (off >= 0x1000 && off < 0x1400) {
++        const unsigned p = (off - 0x1000) / 8;
++        v = pqc::nttPolyCoef[2 * p] | pqc::nttPolyCoef[2 * p + 1] << 32;
++    } else if (off >= 0x2800 && off < 0x2c00)
++        v = pwR[(off - 0x2800) / 8];
++    else if (off >= 0x3020 && off < 0x3030)
++        v = pqc::aesOut[(off - 0x3020) / 8];
++    else if (off == 0x3030)
++        v = pqc::aesError;
++    else
++        panic("PqcMmio: read of %#x", off);
++    pkt->setLE(v);
++    pkt->makeAtomicResponse();
++    return pioDelay;
++}
++
++Tick
++PqcMmio::write(PacketPtr pkt)
++{
++    const Addr off = pkt->getAddr() - pioAddr;
++    panic_if(pkt->getSize() != 8 || (off & 7), "PqcMmio: %u-byte access at %#x",
++             pkt->getSize(), off);
++    const uint64_t v = pkt->getLE<uint64_t>();
++    if (off < 25 * 8)
++        pqc::keccakLanes[off / 8] = v;
++    else if (off == 0x100)
++        command(v);
++    else if (off >= 0x1000 && off < 0x1400) {
++        const unsigned p = (off - 0x1000) / 8;
++        pqc::nttPolyCoef[2 * p] = v & 0xffffffffULL;
++        pqc::nttPolyCoef[2 * p + 1] = v >> 32;
++    } else if (off >= 0x2000 && off < 0x2400)
++        pwA[(off - 0x2000) / 8] = v;
++    else if (off >= 0x2400 && off < 0x2800)
++        pwB[(off - 0x2400) / 8] = v;
++    else if (off >= 0x3000 && off < 0x3020)
++        pqc::aesIn[(off - 0x3000) / 8] = v;
++    else
++        panic("PqcMmio: write of %#x", off);
++    pkt->makeAtomicResponse();
++    return pioDelay;
++}
++
++} // namespace gem5
+diff --git a/src/dev/riscv/pqc_mmio.hh b/src/dev/riscv/pqc_mmio.hh
+new file mode 100644
+index 0000000..8862ad0
+--- /dev/null
++++ b/src/dev/riscv/pqc_mmio.hh
+@@ -0,0 +1,51 @@
++/*
++ * FPGAcrypto (beads fpga-3qk.8): the PQC and AES units as one memory-mapped accelerator,
++ * the loosely coupled alternative to the custom instructions. Same functional models as the
++ * instructions (arch/riscv/pqc_ise.hh) and the same RTL-derived unit latencies; the
++ * difference is the interface: operands move by uncached loads and stores through the cache
++ * hierarchy and system bus (each access costs the bus path plus pio_latency), a command
++ * register starts an operation, and software polls a status register until it is done.
++ *
++ * Register map (64-bit registers, 8-byte aligned accesses only):
++ *   0x0000 + 8 i  Keccak lane i (i < 25); lane 25 (0x00c8): keccak_dup error, read clears
++ *   0x0100        command (write): 0x01 Keccak-f[1600]; 0x10 | dsa << 1 | inverse: NTT of
++ *                 the polynomial buffer; 0x20 | dsa: pointwise products of A and B into R
++ *                 (64 ML-KEM words, root index = word index, or 128 ML-DSA words, as pw.mul);
++ *                 0x30: AES-128 encryption
++ *   0x0108        status (read): 1 while the command runs
++ *   0x0110        error (read clears): a pointwise operand was out of range
++ *   0x1000 + 8 p  NTT polynomial, coefficients 2p | 2p + 1 << 32 (p < 128)
++ *   0x2000 + 8 k  pointwise A; 0x2400 + 8 k: B; 0x2800 + 8 k: R (k < 128)
++ *   0x3000 + 8 i  AES input halves (key lo, key hi, plaintext lo, hi); 0x3020 + 8 i: output
++ *                 halves; 0x3030: aes_fault error
++ */
++
++#ifndef __DEV_RISCV_PQC_MMIO_HH__
++#define __DEV_RISCV_PQC_MMIO_HH__
++
++#include "dev/io_device.hh"
++#include "params/PqcMmio.hh"
++
++namespace gem5
++{
++
++class PqcMmio : public BasicPioDevice
++{
++  public:
++    PARAMS(PqcMmio);
++    PqcMmio(const Params &p);
++
++    Tick read(PacketPtr pkt) override;
++    Tick write(PacketPtr pkt) override;
++
++  private:
++    Tick busyUntil = 0;
++    uint64_t pwA[128] = {}, pwB[128] = {}, pwR[128] = {};
++    uint64_t pwError = 0;
++
++    void command(uint64_t cmd);
++};
++
++} // namespace gem5
++
++#endif // __DEV_RISCV_PQC_MMIO_HH__

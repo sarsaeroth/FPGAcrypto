@@ -1,5 +1,6 @@
 #include "Vaes.h"
 #include "verilated.h"
+#include "aes_tb_common.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -29,6 +30,7 @@ int main(int argc, char **argv) {
     const int num_fk = 3;
 
     bool all_pass = true;
+    int latency = -1;  // must be identical for every run
 
     for (int f = 0; f < num_fk; f++) {
         // Reset
@@ -61,6 +63,9 @@ int main(int argc, char **argv) {
             if (tb->ready) break;
         }
 
+        if (latency < 0) latency = cycles;
+        else if (latency != cycles) all_pass = false;
+
         // Verify
         bool pass = true;
         for (int i = 0; i < 4; i++) {
@@ -77,7 +82,14 @@ int main(int argc, char **argv) {
         }
     }
 
+    // Random vectors vs OpenSSL with a different fake key per run
+    all_pass &= aes_check_vectors(tb, "AES Hiding random", [](Vaes *t, int v) {
+        for (int i = 0; i < 4; i++) t->fake_key[i] = 0x85ebca6bu * (uint32_t)(4 * v + i + 7);
+    }, 50, latency) == 0;
+
     printf("AES Hiding overall: %s\n", all_pass ? "PASS" : "FAIL");
+
+    printf("CYCLES aes_hiding %d\n", latency);
 
     delete tb;
     return all_pass ? 0 : 1;

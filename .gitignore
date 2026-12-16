@@ -1,5 +1,6 @@
 # Verilator build output
-obj_dir/
+obj_dir*/
+build/
 
 # Compiled binaries
 *.o
@@ -21,3 +22,11 @@ Thumbs.db
 *.vcd
 *.fst
 *.lxt
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+__pycache__/

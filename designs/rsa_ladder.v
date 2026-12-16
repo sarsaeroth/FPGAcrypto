@@ -1,16 +1,21 @@
-// RSA with Montgomery ladder - SPA resistant
-// Always performs both multiply and square on every iteration
-// Exponent bit only controls which register pair is updated via constant-time swap
-// From a power trace, every cycle looks identical
+// RSA decryption m = c^d mod n with a Montgomery ladder - SPA resistant
+// Always performs both multiply and square on every iteration, for all 32 bits of d,
+// so the operation sequence and the latency (33 cycles) do not depend on d.
+// Exponent bit only controls which register pair is updated via constant-time swap.
+// The protected operand is the private exponent d (beads fpga-s5q); protecting the
+// public e, as this core originally did, hides nothing.
+// n = 0 has no answer: done = 1, error = 1, m = 0, after the same 33 cycles (beads fpga-5c9).
+// Toy size: n < 2^32, with behavioral 64-bit `%` (not realistic FPGA hardware).
 module rsa_ladder(
     input clk,
     input rst_n,
     input start,
-    input [31:0] message,
-    input [31:0] e,
+    input [31:0] c,          // ciphertext
+    input [31:0] d,          // private exponent
     input [31:0] n,
-    output reg [31:0] cipher,
-    output reg done
+    output reg [31:0] m,     // plaintext c^d mod n
+    output reg done,
+    output reg error         // n = 0
 );
 
     reg [63:0] R0, R1;
@@ -33,8 +38,10 @@ module rsa_ladder(
 
     // Always: multiply then square
     wire [63:0] mult_result, sqr_result;
-    assign mult_result = (swap_R0 * swap_R1) % modulus;
-    assign sqr_result  = (swap_R0 * swap_R0) % modulus;
+    // modulus = 0 (error) would divide by zero; reduce by 1 instead and discard the result.
+    wire [63:0] mod_safe = (modulus == 64'd0) ? 64'd1 : modulus;
+    assign mult_result = (swap_R0 * swap_R1) % mod_safe;
+    assign sqr_result  = (swap_R0 * swap_R0) % mod_safe;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -45,14 +52,16 @@ module rsa_ladder(
             modulus <= 64'd0;
             bit_idx <= 5'd0;
             done <= 1'b0;
-            cipher <= 32'd0;
+            error <= 1'b0;
+            m <= 32'd0;
         end else begin
             case (state)
                 IDLE: begin
                     if (start) begin
-                        R0 <= 64'd1;
-                        R1 <= {32'b0, message} % {32'b0, n};
-                        exponent <= e;
+                        R0 <= 64'd1;  // reduced mod n by the first ladder step (n = 1 gives 0)
+                        R1 <= (n == 32'd0) ? 64'd0 : {32'b0, c} % {32'b0, n};
+                        error <= (n == 32'd0);
+                        exponent <= d;
                         modulus <= {32'b0, n};
                         bit_idx <= 5'd31;  // Start from MSB
                         state <= COMPUTE;
@@ -80,7 +89,7 @@ module rsa_ladder(
                 end
 
                 DONE: begin
-                    cipher <= R0[31:0];
+                    m <= error ? 32'd0 : R0[31:0];
                     done <= 1'b1;
                     state <= IDLE;
                 end

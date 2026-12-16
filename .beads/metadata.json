@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "fpga",
+  "project_id": "72dfcb88-fa65-45ca-a3aa-6cc37f28fc34"
+}

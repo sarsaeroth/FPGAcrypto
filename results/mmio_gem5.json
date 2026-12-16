@@ -1,0 +1,479 @@
+{
+ "unit": {
+  "mlkem/same/plain": {
+   "ise": {
+    "keccak": 329,
+    "ntt": 2494,
+    "pw": 388,
+    "pw_masked": 1219,
+    "aes": 44
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11301,
+    "pw": 7811,
+    "pw_masked": 16003,
+    "aes": 334
+   }
+  },
+  "mlkem/same/keccak_dup": {
+   "ise": {
+    "keccak": 330,
+    "ntt": 2494,
+    "pw": 388,
+    "pw_masked": 1219,
+    "aes": 44
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11301,
+    "pw": 7811,
+    "pw_masked": 16003,
+    "aes": 334
+   }
+  },
+  "mlkem/same/aes_mask": {
+   "ise": {
+    "keccak": 329,
+    "ntt": 2494,
+    "pw": 388,
+    "pw_masked": 1219,
+    "aes": 309
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11301,
+    "pw": 7811,
+    "pw_masked": 16003,
+    "aes": 608
+   }
+  },
+  "mlkem/same/aes_fault": {
+   "ise": {
+    "keccak": 329,
+    "ntt": 2494,
+    "pw": 388,
+    "pw_masked": 1219,
+    "aes": 45
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11301,
+    "pw": 7811,
+    "pw_masked": 16003,
+    "aes": 334
+   }
+  },
+  "mldsa/same/plain": {
+   "ise": {
+    "keccak": 329,
+    "ntt": 2626,
+    "pw": 626,
+    "pw_masked": 2148,
+    "aes": 44
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11415,
+    "pw": 15470,
+    "pw_masked": 31832,
+    "aes": 334
+   }
+  },
+  "mldsa/same/keccak_dup": {
+   "ise": {
+    "keccak": 330,
+    "ntt": 2626,
+    "pw": 626,
+    "pw_masked": 2148,
+    "aes": 44
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11415,
+    "pw": 15470,
+    "pw_masked": 31832,
+    "aes": 334
+   }
+  },
+  "mldsa/same/aes_mask": {
+   "ise": {
+    "keccak": 329,
+    "ntt": 2626,
+    "pw": 626,
+    "pw_masked": 2148,
+    "aes": 309
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11415,
+    "pw": 15470,
+    "pw_masked": 31832,
+    "aes": 608
+   }
+  },
+  "mldsa/same/aes_fault": {
+   "ise": {
+    "keccak": 329,
+    "ntt": 2626,
+    "pw": 626,
+    "pw_masked": 2148,
+    "aes": 45
+   },
+   "mmio": {
+    "keccak": 2108,
+    "ntt": 11415,
+    "pw": 15470,
+    "pw_masked": 31832,
+    "aes": 334
+   }
+  },
+  "mlkem/own/plain": {
+   "ise": {
+    "keccak": 748,
+    "ntt": 17569,
+    "pw": 2308,
+    "pw_masked": 5058,
+    "aes": 177
+   },
+   "mmio": {
+    "keccak": 2307,
+    "ntt": 23664,
+    "pw": 8559,
+    "pw_masked": 17498,
+    "aes": 413
+   }
+  },
+  "mlkem/own/keccak_dup": {
+   "ise": {
+    "keccak": 1496,
+    "ntt": 17569,
+    "pw": 2308,
+    "pw_masked": 5058,
+    "aes": 177
+   },
+   "mmio": {
+    "keccak": 2546,
+    "ntt": 23664,
+    "pw": 8559,
+    "pw_masked": 17498,
+    "aes": 414
+   }
+  },
+  "mlkem/own/aes_mask": {
+   "ise": {
+    "keccak": 748,
+    "ntt": 17569,
+    "pw": 2308,
+    "pw_masked": 5058,
+    "aes": 3420
+   },
+   "mmio": {
+    "keccak": 2307,
+    "ntt": 23664,
+    "pw": 8559,
+    "pw_masked": 17498,
+    "aes": 3658
+   }
+  },
+  "mlkem/own/aes_fault": {
+   "ise": {
+    "keccak": 748,
+    "ntt": 17569,
+    "pw": 2308,
+    "pw_masked": 5058,
+    "aes": 329
+   },
+   "mmio": {
+    "keccak": 2307,
+    "ntt": 23664,
+    "pw": 8559,
+    "pw_masked": 17498,
+    "aes": 531
+   }
+  },
+  "mldsa/own/plain": {
+   "ise": {
+    "keccak": 748,
+    "ntt": 24703,
+    "pw": 4338,
+    "pw_masked": 9572,
+    "aes": 177
+   },
+   "mmio": {
+    "keccak": 2308,
+    "ntt": 29784,
+    "pw": 17466,
+    "pw_masked": 35822,
+    "aes": 414
+   }
+  },
+  "mldsa/own/keccak_dup": {
+   "ise": {
+    "keccak": 1496,
+    "ntt": 24703,
+    "pw": 4338,
+    "pw_masked": 9572,
+    "aes": 177
+   },
+   "mmio": {
+    "keccak": 2546,
+    "ntt": 29784,
+    "pw": 17466,
+    "pw_masked": 35822,
+    "aes": 414
+   }
+  },
+  "mldsa/own/aes_mask": {
+   "ise": {
+    "keccak": 748,
+    "ntt": 24703,
+    "pw": 4338,
+    "pw_masked": 9572,
+    "aes": 3420
+   },
+   "mmio": {
+    "keccak": 2308,
+    "ntt": 29784,
+    "pw": 17466,
+    "pw_masked": 35822,
+    "aes": 3658
+   }
+  },
+  "mldsa/own/aes_fault": {
+   "ise": {
+    "keccak": 748,
+    "ntt": 24703,
+    "pw": 4338,
+    "pw_masked": 9572,
+    "aes": 329
+   },
+   "mmio": {
+    "keccak": 2308,
+    "ntt": 29784,
+    "pw": 17466,
+    "pw_masked": 35822,
+    "aes": 530
+   }
+  }
+ },
+ "latency_sweep": {
+  "2ns": {
+   "keccak": 1692,
+   "ntt": 9231,
+   "pw": 6281,
+   "pw_masked": 12944,
+   "aes": 270
+  },
+  "5ns": {
+   "keccak": 1848,
+   "ntt": 9993,
+   "pw": 6870,
+   "pw_masked": 14120,
+   "aes": 294
+  },
+  "10ns": {
+   "keccak": 2108,
+   "ntt": 11301,
+   "pw": 7811,
+   "pw_masked": 16003,
+   "aes": 334
+  },
+  "20ns": {
+   "keccak": 2628,
+   "ntt": 13877,
+   "pw": 9761,
+   "pw_masked": 19903,
+   "aes": 414
+  },
+  "50ns": {
+   "keccak": 4188,
+   "ntt": 21556,
+   "pw": 15530,
+   "pw_masked": 31442,
+   "aes": 654
+  }
+ },
+ "end_to_end": {
+  "mlkem512/keygen/same": {
+   "baseline": 473846,
+   "ise": 141622,
+   "mmio": 257312
+  },
+  "mlkem512/encaps/same": {
+   "baseline": 580594,
+   "ise": 156292,
+   "mmio": 295922
+  },
+  "mlkem512/decaps/same": {
+   "baseline": 744055,
+   "ise": 218058,
+   "mmio": 399848
+  },
+  "mlkem768/keygen/same": {
+   "baseline": 803961,
+   "ise": 233610,
+   "mmio": 438170
+  },
+  "mlkem768/encaps/same": {
+   "baseline": 952339,
+   "ise": 242453,
+   "mmio": 482474
+  },
+  "mlkem768/decaps/same": {
+   "baseline": 1170521,
+   "ise": 322114,
+   "mmio": 621896
+  },
+  "mlkem1024/keygen/same": {
+   "baseline": 1237329,
+   "ise": 333583,
+   "mmio": 660245
+  },
+  "mlkem1024/encaps/same": {
+   "baseline": 1409366,
+   "ise": 338367,
+   "mmio": 706974
+  },
+  "mlkem1024/decaps/same": {
+   "baseline": 1682558,
+   "ise": 438456,
+   "mmio": 883667
+  },
+  "mldsa44/keygen/same": {
+   "baseline": 1371587,
+   "ise": 350099,
+   "mmio": 850118
+  },
+  "mldsa44/sign/same": {
+   "baseline": 4234854,
+   "ise": 1247683,
+   "mmio": 3112873
+  },
+  "mldsa44/verify/same": {
+   "baseline": 1516499,
+   "ise": 381813,
+   "mmio": 984665
+  },
+  "mldsa65/keygen/same": {
+   "baseline": 2393087,
+   "ise": 588241,
+   "mmio": 1490932
+  },
+  "mldsa65/sign/same": {
+   "baseline": 7048436,
+   "ise": 2082752,
+   "mmio": 5516770
+  },
+  "mldsa65/verify/same": {
+   "baseline": 2483004,
+   "ise": 595363,
+   "mmio": 1626812
+  },
+  "mldsa87/keygen/same": {
+   "baseline": 3961083,
+   "ise": 927323,
+   "mmio": 2502567
+  },
+  "mldsa87/sign/same": {
+   "baseline": 10051439,
+   "ise": 2901000,
+   "mmio": 8047741
+  },
+  "mldsa87/verify/same": {
+   "baseline": 4149575,
+   "ise": 964242,
+   "mmio": 2726049
+  },
+  "mlkem512/keygen/own": {
+   "baseline": 473846,
+   "ise": 228127,
+   "mmio": 315278
+  },
+  "mlkem512/encaps/own": {
+   "baseline": 580594,
+   "ise": 260403,
+   "mmio": 367892
+  },
+  "mlkem512/decaps/own": {
+   "baseline": 744055,
+   "ise": 368074,
+   "mmio": 510388
+  },
+  "mlkem768/keygen/own": {
+   "baseline": 803961,
+   "ise": 370983,
+   "mmio": 527832
+  },
+  "mlkem768/encaps/own": {
+   "baseline": 952339,
+   "ise": 396617,
+   "mmio": 587564
+  },
+  "mlkem768/decaps/own": {
+   "baseline": 1170521,
+   "ise": 539901,
+   "mmio": 778928
+  },
+  "mlkem1024/keygen/own": {
+   "baseline": 1237329,
+   "ise": 532203,
+   "mmio": 784668
+  },
+  "mlkem1024/encaps/own": {
+   "baseline": 1409366,
+   "ise": 554972,
+   "mmio": 848436
+  },
+  "mlkem1024/decaps/own": {
+   "baseline": 1682558,
+   "ise": 731865,
+   "mmio": 1090290
+  },
+  "mldsa44/keygen/own": {
+   "baseline": 1371587,
+   "ise": 650613,
+   "mmio": 1049736
+  },
+  "mldsa44/sign/own": {
+   "baseline": 4234854,
+   "ise": 2894314,
+   "mmio": 4374344
+  },
+  "mldsa44/verify/own": {
+   "baseline": 1516499,
+   "ise": 789595,
+   "mmio": 1284801
+  },
+  "mldsa65/keygen/own": {
+   "baseline": 2393087,
+   "ise": 1045252,
+   "mmio": 1791628
+  },
+  "mldsa65/sign/own": {
+   "baseline": 7048436,
+   "ise": 4854621,
+   "mmio": 7621291
+  },
+  "mldsa65/verify/own": {
+   "baseline": 2483004,
+   "ise": 1206209,
+   "mmio": 2068363
+  },
+  "mldsa87/keygen/own": {
+   "baseline": 3961083,
+   "ise": 1627686,
+   "mmio": 2960582
+  },
+  "mldsa87/sign/own": {
+   "baseline": 10051439,
+   "ise": 6616090,
+   "mmio": 10824395
+  },
+  "mldsa87/verify/own": {
+   "baseline": 4149575,
+   "ise": 1871434,
+   "mmio": 3361399
+  }
+ }
+}
